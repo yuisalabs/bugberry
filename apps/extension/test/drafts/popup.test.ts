@@ -3,6 +3,7 @@ import { ApiError } from "../../lib/server/api"
 import { DEFAULT_CAPTURE_PREFS } from "../../lib/capture/capture-prefs"
 import {
   canDelete,
+  canOpen,
   captureCopy,
   choiceOf,
   controlError,
@@ -17,6 +18,7 @@ import {
   uncapturableNote,
 } from "../../lib/drafts/popup"
 import type { ReportDraft } from "../../lib/shared/types"
+import { NO_ROOM_ERROR } from "../../lib/recording/recover"
 
 const draft = (status: ReportDraft["status"]) => ({ id: "d1", status }) as ReportDraft
 const recordingThis = { recording: true as const, draftId: "d1", tabId: 1, startedAt: 0 }
@@ -43,6 +45,28 @@ describe("draftNote and canDelete", () => {
     expect(draftNote(recovered("uploading"), { recording: false })).toBe("(upload interrupted)")
     expect(draftNote(recovered("queued"), { recording: false })).toBe("(waiting for connection)")
     expect(draftNote(recovered("recording"), { recording: false })).toBe("(recording interrupted)")
+  })
+})
+
+describe("a recording that found no room to finish", () => {
+  const IDLE = { recording: false as const }
+  const noRoom = { id: "d1", status: "recording", captureType: "video", video: null, error: NO_ROOM_ERROR } as ReportDraft
+  const interrupted = { ...noRoom, error: null } as ReportDraft
+
+  test("says there wasn't enough disk space", () => {
+    expect(draftNote(noRoom, IDLE)).toBe("(not enough disk space)")
+    expect(draftNote(interrupted, IDLE)).toBe("(recording interrupted)")
+    expect(draftNote(noRoom, recordingThis)).toBe("(recording)")
+  })
+
+  test("can be opened, so the review asks for recovery again; other recording drafts can't", () => {
+    expect(canOpen(noRoom, IDLE)).toBe(true)
+    expect(canOpen(noRoom, recordingThis)).toBe(false)
+    expect(canOpen(noRoom, undefined)).toBe(false)
+    expect(canOpen({ ...interrupted, error: null } as ReportDraft, recordingThis)).toBe(false)
+    expect(canOpen(interrupted, IDLE)).toBe(false)
+    expect(canOpen(draft("editing"), IDLE)).toBe(true)
+    expect(canDelete(noRoom, IDLE)).toBe(true)
   })
 })
 

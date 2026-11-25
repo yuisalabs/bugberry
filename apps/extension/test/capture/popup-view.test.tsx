@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { micMeterOn, PopupView, type PopupViewProps } from "../../entrypoints/popup/PopupView"
 import { DEFAULT_CAPTURE_PREFS } from "../../lib/capture/capture-prefs"
 import type { ReportDraft } from "../../lib/shared/types"
+import { NO_ROOM_ERROR } from "../../lib/recording/recover"
 
 const draft = (id: string, title: string) =>
   ({ id, status: "editing", captureType: "screenshot", page: { url: `https://app.test/${id}`, title } }) as ReportDraft
@@ -91,6 +92,18 @@ describe("the drafts list", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Unsent drafts (1)" }))
     expect(screen.getByText("(sending…)")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Delete" })).toBeNull()
+  })
+
+  test("a recording that found no room says so and can be opened or deleted", async () => {
+    const noRoom = { ...draft("d1", "Checkout"), status: "recording", captureType: "video", video: null, error: NO_ROOM_ERROR }
+    const props = view({ drafts: [noRoom as ReportDraft] })
+    fireEvent.click(screen.getByRole("button", { name: "More" }))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Unsent drafts (1)" }))
+    expect(screen.getByText("(not enough disk space)")).toBeTruthy()
+    expect(screen.getByText("Checkout").getAttribute("title")).toBe(NO_ROOM_ERROR)
+    fireEvent.click(button("Open"))
+    expect(props.onOpenDraft).toHaveBeenCalledWith("d1")
+    expect(button("Delete")).toBeTruthy()
   })
 })
 

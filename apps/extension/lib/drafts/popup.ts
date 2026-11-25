@@ -1,7 +1,7 @@
 import { ApiError } from "../server/api"
 import { type CaptureResult, capturable, UNCAPTURABLE } from "../capture/capture-flow"
 import { type CapturePrefs, effectiveSource, type RecordSource, type ScreenshotMode } from "../capture/capture-prefs"
-import { isInterrupted } from "../recording/recover"
+import { isInterrupted, NO_ROOM_ERROR } from "../recording/recover"
 import type { RecordingStatus } from "../recording/recording-state"
 import type { ReportDraft } from "../shared/types"
 
@@ -16,7 +16,15 @@ export function draftNote(draft: ReportDraft, recording: RecordingStatus | undef
   if (draft.status === "uploading") return "(upload interrupted)"
   if (draft.status !== "recording") return draft.captureType === "video" && draft.endReason === "interrupted" ? "(recovered)" : null
   if (recording === undefined) return "(checking…)"
-  return recording.recording && recording.draftId === draft.id ? "(recording)" : "(recording interrupted)"
+  if (recording.recording && recording.draftId === draft.id) return "(recording)"
+  return draft.error === NO_ROOM_ERROR ? "(not enough disk space)" : "(recording interrupted)"
+}
+
+/** A recording draft opens only when it found no room to finish; the review then asks for recovery again. */
+export function canOpen(draft: ReportDraft, recording: RecordingStatus | undefined): boolean {
+  if (draft.status !== "recording") return true
+  if (recording === undefined || (recording.recording && recording.draftId === draft.id)) return false
+  return draft.error === NO_ROOM_ERROR
 }
 
 /**
