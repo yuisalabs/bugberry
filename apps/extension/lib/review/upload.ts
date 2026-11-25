@@ -112,11 +112,12 @@ async function sha256Hex(data: BufferSource): Promise<string> {
 }
 
 /**
- * Recognises the media an upload session was made for. A long video is not read whole: its size and its first and
- * last megabyte tell an annotated or trimmed one apart. The `part:` prefix keeps it from matching a whole-file hash.
+ * Recognises the media an upload session was made for. A long video or replay is not read whole unless `whole`: its
+ * size and its first and last megabyte tell a trimmed one apart. The `part:` prefix keeps it from matching a
+ * whole-file hash.
  */
-export async function fingerprint(blob: Blob): Promise<string> {
-  if (blob.size <= WHOLE_FINGERPRINT_LIMIT) return sha256Hex(await blob.arrayBuffer())
+export async function fingerprint(blob: Blob, { whole = false }: { whole?: boolean } = {}): Promise<string> {
+  if (whole || blob.size <= WHOLE_FINGERPRINT_LIMIT) return sha256Hex(await blob.arrayBuffer())
   const size = new TextEncoder().encode(`${blob.size}:`)
   const head = new Uint8Array(await blob.slice(0, FINGERPRINT_EDGE).arrayBuffer())
   const tail = new Uint8Array(await blob.slice(blob.size - FINGERPRINT_EDGE).arrayBuffer())
@@ -184,7 +185,8 @@ async function submitUnlocked(
   }
   // A session fixes the server, the media and the report fields, so a change in any of them needs a new one.
   // Size alone is not enough: an annotation can change the picture without changing the byte count.
-  const mediaHash = await fingerprint(media)
+  // A blur can change a screenshot's middle and nothing else, so a screenshot is always read whole.
+  const mediaHash = await fingerprint(media, { whole: draft.captureType === "screenshot" })
   const reusable =
     draft.session &&
     (draft.session.serverUrl ?? deps.serverUrl) === deps.serverUrl &&

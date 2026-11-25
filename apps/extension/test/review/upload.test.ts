@@ -707,12 +707,46 @@ describe("recognising the media", () => {
     expect(await fingerprint(new Blob([original, new Uint8Array([7])]))).not.toBe(print)
   })
 
-  test("a session saved with a full SHA-256 starts one new upload", async () => {
+  /** Stores d1's fields again as a video draft under `id`. */
+  const storeVideo = async (id: string) => {
+    const { screenshot: _, annotations: __, ...fields } = (await store.get("d1")) as Extract<ReportDraft, { captureType: "screenshot" }>
+    await store.put({ ...fields, id, captureType: "video", video: null, durationMs: 5000, recordingStartedAt: 1 })
+  }
+
+  describe("a 9 MB file changed in one middle byte since its session was made", () => {
+    const signedOut = () => {
+      failures = [
+        () => {
+          throw new ApiError(401, "unauthorized", "Your session ended. Sign in, then send again.")
+        },
+      ]
+    }
+
+    test("as a screenshot, starts a new upload", async () => {
+      const original = bytes(9 * MB)
+      signedOut()
+      await expect(submitDraft("d1", form, new Blob([original], { type: "image/png" }), deps)).rejects.toMatchObject({ status: 401 })
+      await submitDraft("d1", form, new Blob([changed(original, 4 * MB)], { type: "image/png" }), deps)
+      expect(calls.filter((call) => call === "createUpload")).toHaveLength(2)
+    })
+
+    test("as a video, reuses its session", async () => {
+      await storeVideo("v1")
+      const original = bytes(9 * MB)
+      signedOut()
+      await expect(submitDraft("v1", form, new Blob([original], { type: "video/webm" }), deps)).rejects.toMatchObject({ status: 401 })
+      await submitDraft("v1", form, new Blob([changed(original, 4 * MB)], { type: "video/webm" }), deps)
+      expect(calls.filter((call) => call === "createUpload")).toHaveLength(1)
+    })
+  })
+
+  test("a video session saved with a full SHA-256 starts one new upload", async () => {
     const large = new Blob([bytes(9 * MB)], { type: "video/webm" })
     const digest = await crypto.subtle.digest("SHA-256", await large.arrayBuffer())
     const oldHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
     expect(oldHash).toHaveLength(64)
-    const draft = await store.get("d1")
+    await storeVideo("v1")
+    const draft = await store.get("v1")
     if (!draft) throw new Error("expected draft")
     await store.put({
       ...draft,
@@ -720,7 +754,7 @@ describe("recognising the media", () => {
       debuggerGzip: new Blob(["gz"]),
       session: { ...session("r7"), serverUrl: "https://b.test", mediaSize: large.size, mediaHash: oldHash, mediaUploaded: true, debuggerUploaded: true, thumbnailUploaded: true },
     })
-    const result = await submitDraft("d1", form, large, deps)
+    const result = await submitDraft("v1", form, large, deps)
     expect(calls.filter((call) => call === "createUpload")).toHaveLength(1)
     expect(result.id).toBe("r1")
   })
