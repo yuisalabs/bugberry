@@ -1,16 +1,16 @@
-import type { DraftStore } from "../drafts/draft-store"
+import type { ChunkStore } from "../drafts/chunk-store"
 import type { OffscreenMessage } from "../shared/messages"
-import { type Recording, type RecordingDeps, type RecordingEndReason, startRecording } from "./recorder"
+import { type ChunkSink, type Recording, type RecordingDeps, type RecordingEndReason, startRecording } from "./recorder"
 import { type OpenedStream, openRecordingStream, type StreamDeps } from "./recording-stream"
 import { withWebmDuration } from "@bugberry/capture"
 
 /**
  * The recorder behind the `bugberry:offscreen-*` messages, wherever it runs: Chrome's offscreen document,
- * or Firefox's recorder window. The finished video goes straight into the draft in IndexedDB; runtime
- * messages cannot carry Blobs.
+ * or Firefox's recorder window. Each chunk goes to IndexedDB as it is recorded, and at Stop the joined video
+ * replaces them in the draft; runtime messages cannot carry Blobs.
  */
 export interface RecorderHandlerDeps {
-  store: Pick<DraftStore, "get" | "put">
+  chunks: ChunkStore
   recording: RecordingDeps
   stream: StreamDeps
   /** The recording ended by itself (time limit, size, source gone, error). */
@@ -23,9 +23,29 @@ export type RecorderReply =
 
 type OpenedRecording = Extract<OpenedStream, { kind: "ok" }>
 
+/** Writes one take's chunks under `draftId`; `next` numbers them across the takes of one open. */
+function chunkSink(chunks: ChunkStore, draftId: string, take: number, next: () => number): ChunkSink {
+  return {
+    write: (blob, activeMs) => chunks.append({ draftId, n: next(), take, activeMs, at: Date.now(), blob }),
+    collect: async () => (await chunks.read(draftId)).map((chunk) => chunk.blob),
+    discard: () => chunks.clear(draftId),
+  }
+}
+
 export function createRecorderHandler(deps: RecorderHandlerDeps) {
-  /** The stream from `open`, and the take running on it since `begin` (null before it, and after a Restart). */
-  let opened: { draftId: string; stream: OpenedRecording; maxBytes: number; maxMs: number; recording: Recording | null } | null = null
+  /**
+   * The stream from `open`, and the take running on it since `begin` (null before it, and after a Restart).
+   * `takes` and `chunks` count what this open has begun and written, so a new take never reuses a chunk's key.
+   */
+  let opened: {
+    draftId: string
+    stream: OpenedRecording
+    maxBytes: number
+    maxMs: number
+    recording: Recording | null
+    takes: number
+    chunks: number
+  } | null = null
 
   async function handle(message: OffscreenMessage): Promise<RecorderReply> {
     switch (message.type) {
@@ -33,13 +53,16 @@ export function createRecorderHandler(deps: RecorderHandlerDeps) {
         if (opened) return { ok: false, error: "Another recording is still running" }
         const stream = await openRecordingStream(message.capture, message.mic, deps.stream, message.micDeviceId)
         if (stream.kind === "cancelled") return { ok: false, error: "Cancelled", code: "cancelled" }
-        opened = { draftId: message.draftId, stream, maxBytes: message.maxBytes, maxMs: message.maxMs, recording: null }
+        opened = { draftId: message.draftId, stream, maxBytes: message.maxBytes, maxMs: message.maxMs, recording: null, takes: 0, chunks: 0 }
         return { ok: true, micOn: stream.micOn, micAvailable: stream.micAvailable }
       }
       case "bugberry:offscreen-begin": {
         if (!opened || opened.recording) return { ok: false, error: "Nothing to begin" }
-        opened.recording = startRecording(opened.stream.stream, deps.recording, deps.noticeEnded, { maxBytes: opened.maxBytes, maxMs: opened.maxMs })
-        return { ok: true, startedAt: opened.recording.startedAt }
+        const current = opened
+        const sink = chunkSink(deps.chunks, current.draftId, current.takes++, () => current.chunks++)
+        const recording = startRecording(current.stream.stream, deps.recording, deps.noticeEnded, { maxBytes: current.maxBytes, maxMs: current.maxMs, sink })
+        current.recording = recording
+        return { ok: true, startedAt: recording.startedAt }
       }
       case "bugberry:offscreen-pause":
         opened?.recording?.pause()
@@ -50,14 +73,20 @@ export function createRecorderHandler(deps: RecorderHandlerDeps) {
       case "bugberry:offscreen-mic":
         return { ok: true, micOn: opened?.stream.setMic(message.on) ?? false }
       case "bugberry:offscreen-restart":
-        await opened?.recording?.cancel()
-        if (opened) opened.recording = null
+        try {
+          await opened?.recording?.cancel()
+        } finally {
+          if (opened) opened.recording = null
+        }
         return { ok: true }
       case "bugberry:offscreen-discard": {
         const dropping = opened
         opened = null
-        await dropping?.recording?.cancel()
-        dropping?.stream.release()
+        try {
+          await dropping?.recording?.cancel()
+        } finally {
+          dropping?.stream.release()
+        }
         return { ok: true }
       }
       case "bugberry:offscreen-stop": {
@@ -65,10 +94,15 @@ export function createRecorderHandler(deps: RecorderHandlerDeps) {
         if (!stopping?.recording) return { ok: false, error: "No recording is running" }
         try {
           const { video, durationMs } = await stopping.recording.stop()
-          const draft = await deps.store.get(stopping.draftId)
-          if (draft?.captureType !== "video") return { ok: false, error: "Recording draft not found" }
-          await deps.store.put({ ...draft, video, durationMs })
+          if (!(await deps.chunks.finish(stopping.draftId, video, durationMs))) {
+            // The reporter threw the draft away while recording: its chunks go too.
+            await deps.chunks.clear(stopping.draftId)
+            return { ok: false, error: "Recording draft not found" }
+          }
           return { ok: true, durationMs }
+        } catch (error) {
+          // The chunks stay, so the recording is not lost with the failed save.
+          return { ok: false, error: error instanceof Error ? error.message : String(error) }
         } finally {
           stopping.stream.release()
           // Released only once the video is saved, so no new recording can start in between.

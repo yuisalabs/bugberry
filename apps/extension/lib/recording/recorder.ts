@@ -13,7 +13,15 @@ const MIME_TYPES = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/web
 /** With sound the audio codec must be named too: Firefox refuses to record an audio track into a video-only type. */
 const MIME_TYPES_WITH_AUDIO = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"] as const
 
-export type RecordingEndReason = "max-duration" | "size-limit" | "source-ended" | "error"
+export type RecordingEndReason = "max-duration" | "size-limit" | "source-ended" | "error" | "interrupted"
+
+/** Where a take's chunks go as the recorder hands them over. */
+export interface ChunkSink {
+  write(blob: Blob, activeMs: number): Promise<void>
+  /** Every chunk written, in order. */
+  collect(): Promise<Blob[]>
+  discard(): Promise<void>
+}
 
 export interface RecorderHandlers {
   onData(chunk: Blob): void
@@ -69,17 +77,17 @@ export function pickMimeType(isTypeSupported: (type: string) => boolean, withAud
 }
 
 /**
- * Records `stream` with MediaRecorder. `onEnded` fires once when the recording ends by itself
- * (`maxMs` of recording time, video reached `maxBytes`, captured source gone, recorder error); the caller then
- * calls `stop()` to collect it.
+ * Records `stream` with MediaRecorder, writing each chunk to `options.sink` one at a time, in order. `onEnded`
+ * fires once when the recording ends by itself (`maxMs` of recording time, video reached `maxBytes`, captured
+ * source gone, recorder or sink error); the caller then calls `stop()` to collect it.
  */
 export function startRecording(
   stream: StreamLike,
   deps: RecordingDeps,
   onEnded: (reason: RecordingEndReason) => void,
-  options: { maxBytes: number; maxMs: number },
+  options: { maxBytes: number; maxMs: number; sink: ChunkSink },
 ): Recording {
-  const chunks: Blob[] = []
+  const { sink } = options
   let bytes = 0
   let endedAt: number | null = null
   let notified = false
@@ -87,6 +95,27 @@ export function startRecording(
     if (notified) return
     notified = true
     onEnded(reason)
+  }
+
+  let writing = Promise.resolve()
+  /** Set by a failed write or by `cancel`: nothing more of this take is written. */
+  let writesOver = false
+  const write = (blob: Blob, atMs: number) => {
+    writing = writing.then(async () => {
+      if (writesOver) return
+      try {
+        await sink.write(blob, atMs)
+      } catch {
+        writesOver = true
+        notify("error")
+      }
+    })
+  }
+  // A chunk handed over while paused holds video from before the pause, so it is kept for the resume, not dropped.
+  let held: Blob[] | null = null
+  const writeHeld = () => {
+    for (const blob of held ?? []) write(blob, activeMs)
+    held = null
   }
 
   let markStopped = () => {}
@@ -104,9 +133,10 @@ export function startRecording(
     },
     {
       onData: (chunk) => {
-        if (chunk.size === 0) return
-        chunks.push(chunk)
+        if (chunk.size === 0 || writesOver) return
         bytes += chunk.size
+        if (held) held.push(chunk)
+        else write(chunk, activeMs + (runningSince === null ? 0 : deps.now() - runningSince))
         if (bytes >= options.maxBytes) notify("size-limit")
       },
       onStop: () => {
@@ -129,32 +159,44 @@ export function startRecording(
     if (runningSince === null || recorder.state !== "recording") return
     activeMs += deps.now() - runningSince
     runningSince = null
+    held = []
     cancelTimer()
     recorder.pause()
   }
   const resume = () => {
     if (runningSince !== null || recorder.state !== "paused") return
+    writeHeld()
     runningSince = deps.now()
     cancelTimer = deps.setTimer(() => notify("max-duration"), Math.max(0, options.maxMs - activeMs))
     recorder.resume()
   }
-  const cancel = async () => {
-    notified = true // this take is over; its stream's end belongs to the next one
-    cancelTimer()
-    if (recorder.state !== "inactive") recorder.stop()
-    await stopped
-    chunks.length = 0
+  let cancelled: Promise<void> | null = null
+  const cancel = () => {
+    cancelled ??= (async () => {
+      notified = true // this take is over; its stream's end belongs to the next one
+      writesOver = true
+      held = null
+      cancelTimer()
+      if (recorder.state !== "inactive") recorder.stop()
+      await stopped
+      // A write already started may still land; the sink is emptied only after it has.
+      await writing
+      await sink.discard()
+    })()
+    return cancelled
   }
 
   let result: Promise<{ video: Blob; durationMs: number }> | null = null
   const stop = () => {
     result ??= (async () => {
       cancelTimer()
+      writeHeld()
       if (recorder.state !== "inactive") recorder.stop()
       await stopped
       for (const track of stream.getTracks()) track.stop()
       const durationMs = Math.max(0, activeMs + (runningSince === null ? 0 : (endedAt ?? deps.now()) - runningSince))
-      const raw = new Blob(chunks, { type: "video/webm" })
+      await writing
+      const raw = new Blob(await sink.collect(), { type: "video/webm" })
       const video = await deps.fixDuration(raw, durationMs).catch(() => raw)
       return { video, durationMs }
     })()
