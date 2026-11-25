@@ -1,0 +1,20 @@
+---
+title: 0.18.0
+description: Not released yet.
+---
+
+- **A recording survives a crash.** The extension saves a recording on your computer as it goes, about once a second.
+  If the browser closes or crashes while you record, the popup lists the recording under **Unsent drafts** as
+  **(recovered)** the next time the browser starts. It ends at about the last second saved, and you send it yourself.
+  The console, network and actions of the page that was open are missing; those of pages you left earlier are kept.
+  The review and the report's Info tab say so. If only the recording stopped working while the browser stayed open,
+  **Stop** opens the review with the video up to the last second saved and all of the logs. See
+  [If the Browser Closes](/guide/recordings#if-the-browser-closes).
+- **On Firefox, closing the recorder window no longer loses the recording.** It stops the recording and opens the
+  review with what was saved.
+- **A full disk loses nothing.** If there isn't enough space to finish a recording, the draft stays in the popup.
+  Free some space, then open the draft again.
+- **For AI agents:** with `@bugberry/recorder`, an interrupted recording is reported to the agent as ended by an
+  error, with the point in the video where it ends. A recording left over from an earlier session is deleted when the
+  recorder's browser starts.
+- **Self-hosting:** update the server and the dashboard for the new note in the report's Info tab; no migration.
