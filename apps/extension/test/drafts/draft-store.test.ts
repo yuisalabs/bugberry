@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test"
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb"
+import { splitDraft } from "../../lib/drafts/draft-media"
 import { createIndexedDbDraftStore, type DraftStore, LEGACY_DRAFT_DATABASE } from "../../lib/drafts/draft-store"
 import type { ReplayDraft, ReportDraft, ScreenshotDraft, VideoDraft } from "../../lib/shared/types"
 import { countMediaWrites } from "./media-writes"
@@ -50,8 +51,14 @@ function seed(name: string, drafts: ReportDraft[]) {
   })
 }
 
+/** The fields every kind of draft has, without a screenshot's. */
+const fields = (id: string, createdAt: number) => {
+  const { captureType: _, screenshot: __, annotations: ___, ...rest } = draft(id, createdAt) as ScreenshotDraft
+  return rest
+}
+
 const videoDraft = (id: string, createdAt: number, video: Blob | null = new Blob(["video-bytes"], { type: "video/webm" })): VideoDraft => ({
-  ...draft(id, createdAt),
+  ...fields(id, createdAt),
   captureType: "video",
   video,
   durationMs: 5000,
@@ -59,7 +66,7 @@ const videoDraft = (id: string, createdAt: number, video: Blob | null = new Blob
 })
 
 const replayDraft = (id: string, createdAt: number): ReplayDraft => ({
-  ...draft(id, createdAt),
+  ...fields(id, createdAt),
   captureType: "replay",
   replay: new Blob(["replay-bytes"]),
   durationMs: 5000,
@@ -235,5 +242,110 @@ describe("media in a store of its own", () => {
     expect(await replay.replay.text()).toBe("replay-bytes")
     expect(await video.video?.text()).toBe("video-bytes")
     expect(await screenshot.screenshot.text()).toBe("png-bytes")
+  })
+})
+
+describe("drafts from version 1", () => {
+  const holdsBlob = (value: unknown): boolean =>
+    value instanceof Blob || (typeof value === "object" && value !== null && Object.values(value).some(holdsBlob))
+
+  /** Opens the database at exactly `version`, as an older extension would, and leaves it open. */
+  const openAt = (version: number) =>
+    new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open("bugberry", version)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+
+  test("every kind of draft keeps its Blobs", async () => {
+    const seeded: ReportDraft[] = [
+      {
+        ...draft("s", 1),
+        outbox: { screenshot: new Blob(["exported"]), thumbnail: new Blob(["thumb"]), serverUrl: "https://bugberry.test", tries: 1, nextTryAt: 9 },
+      },
+      {
+        ...videoDraft("v", 2),
+        debuggerGzip: new Blob(["gz"]),
+        trim: range,
+        trimmed: { range, video: new Blob(["cut"]) },
+      },
+      replayDraft("r", 3),
+    ]
+    await seed("bugberry", seeded)
+    for (const before of seeded) {
+      const after = await store.get(before.id)
+      expect(after).not.toBeNull()
+      const was = splitDraft(before)
+      const is = splitDraft(after as ReportDraft)
+      expect(is.record).toEqual(was.record)
+      expect(Object.keys(is.media).sort()).toEqual(Object.keys(was.media).sort())
+      for (const [name, blob] of Object.entries(was.media)) {
+        expect(await is.media[name as keyof typeof is.media]?.text()).toBe(await blob.text())
+      }
+    }
+    const records = await rows("drafts")
+    expect(records).toHaveLength(3)
+    expect(records.filter(holdsBlob)).toEqual([])
+  })
+
+  test("a version 1 database with no drafts opens empty", async () => {
+    await seed("bugberry", [])
+    expect(await store.list()).toEqual([])
+    const database = await openAt(2)
+    expect([...database.objectStoreNames].sort()).toEqual(["chunks", "drafts", "media"])
+    database.close()
+  })
+
+  test("a failed upgrade leaves version 1 as it was", async () => {
+    await seed("bugberry", [videoDraft("v", 1), { ...draft("s", 2), debuggerGzip: new Blob(["gz"]) }])
+    const put = IDBObjectStore.prototype.put
+    let upgradeWrites = 0
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<typeof put>) {
+      if (this.name === "media" && this.transaction.mode === "versionchange" && ++upgradeWrites === 2) throw new Error("disk full")
+      return put.apply(this, args)
+    }
+    try {
+      await expect(store.list()).rejects.toThrow()
+    } finally {
+      IDBObjectStore.prototype.put = put
+    }
+    expect(upgradeWrites).toBeGreaterThanOrEqual(2)
+
+    const database = await openAt(1)
+    const reading = database.transaction("drafts", "readonly").objectStore("drafts").getAll()
+    const left = await new Promise<ReportDraft[]>((resolve) => {
+      reading.onsuccess = () => resolve(reading.result)
+    })
+    database.close()
+    expect(left.map((item) => item.id).sort()).toEqual(["s", "v"])
+    expect(await ((left.find((item) => item.id === "v") as VideoDraft).video as Blob).text()).toBe("video-bytes")
+    expect(await (left.find((item) => item.id === "s") as ScreenshotDraft).screenshot.text()).toBe("png-bytes")
+
+    const again = createIndexedDbDraftStore(factory)
+    expect((await again.list()).map((item) => item.id)).toEqual(["s", "v"])
+    // The store whose open failed tries again rather than keeping the failure.
+    expect((await store.list()).map((item) => item.id)).toEqual(["s", "v"])
+  })
+
+  test("a page left open on version 1 does not block the upgrade", async () => {
+    await seed("bugberry", [draft("a", 1)])
+    const old = await openAt(1)
+    old.onversionchange = () => old.close()
+    expect((await store.list()).map((item) => item.id)).toEqual(["a"])
+  })
+
+  test("a store left open does not block the next version", async () => {
+    await store.put(draft("a", 1))
+    let blocked = false
+    const next = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open("bugberry", 3)
+      request.onblocked = () => {
+        blocked = true
+      }
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    next.close()
+    expect(blocked).toBe(false)
   })
 })

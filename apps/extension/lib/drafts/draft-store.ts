@@ -26,14 +26,32 @@ interface MediaRow {
 /** The rows of one draft in `media` or `chunks`, whose keys start with its id. */
 const rowsOf = (id: string) => IDBKeyRange.bound([id], [id, []])
 
+/**
+ * Version 1 kept each draft's Blobs in its record. Any error aborts the upgrade, which leaves version 1 as it was
+ * and fails the open.
+ */
+function moveMediaOut(upgrade: IDBTransaction) {
+  const media = upgrade.objectStore(MEDIA)
+  const walk = upgrade.objectStore(DRAFTS).openCursor()
+  walk.onsuccess = () => {
+    const cursor = walk.result
+    if (!cursor) return
+    const { record, media: blobs } = splitDraft(cursor.value as ReportDraft)
+    for (const [name, blob] of Object.entries(blobs)) media.put({ draftId: record.id, name, blob })
+    cursor.update(record)
+    cursor.continue()
+  }
+}
+
 function openDatabase(factory: IDBFactory, name: string, version: number): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = factory.open(name, version)
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const database = request.result
       if (!database.objectStoreNames.contains(DRAFTS)) database.createObjectStore(DRAFTS, { keyPath: "id" })
       if (!database.objectStoreNames.contains(MEDIA)) database.createObjectStore(MEDIA, { keyPath: ["draftId", "name"] })
       if (!database.objectStoreNames.contains(CHUNKS)) database.createObjectStore(CHUNKS, { keyPath: ["draftId", "n"] })
+      if (event.oldVersion === 1) moveMediaOut(request.transaction as IDBTransaction)
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
