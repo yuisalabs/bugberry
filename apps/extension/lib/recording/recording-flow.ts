@@ -1,4 +1,4 @@
-import { DEBUGGER_PAYLOAD_VERSION, type DebuggerPayload, redactUrl } from "@bugberry/capture"
+import { type CustomFields, DEBUGGER_PAYLOAD_VERSION, type DebuggerPayload, type RecordingNote, redactUrl } from "@bugberry/capture"
 import { type ActiveTab, type CaptureResult, capturable, pagePayloadFor, sanitizePageCapture } from "../capture/capture-flow"
 import { deviceInfoFrom } from "@bugberry/capture"
 import type { DraftStore } from "../drafts/draft-store"
@@ -318,17 +318,33 @@ export async function discardRecording(deps: RecordingFlowDeps): Promise<Capture
   return { ok: false, code: "cancelled", error: "Discarded" }
 }
 
-/** The payload's notes and pauses, written once the recording ends. */
-async function extras(
-  state: RecordingState,
-  notes: NonNullable<VideoDraft["liveNotes"]>,
-  end: number,
-  deps: RecordingFlowDeps,
-): Promise<Pick<DebuggerPayload, "notes" | "pauses">> {
-  const author = notes.length > 0 ? await deps.author().catch(() => "") : ""
+/** The notes pinned while recording, signed with the reporter's name. */
+export async function signedNotes(notes: NonNullable<VideoDraft["liveNotes"]>, author: () => Promise<string>): Promise<RecordingNote[]> {
+  const name = notes.length > 0 ? await author().catch(() => "") : ""
+  return notes.map((note) => ({ ...note, author: name }))
+}
+
+/** The payload of a take: the pages' events in one timeline, in video time, without what came before the take or during a pause. */
+export function recordedPayload(input: {
+  startedAt: number
+  pauses: PauseSpan[]
+  stored: readonly PageCaptureRecord[]
+  current: readonly PageCaptureRecord[]
+  base: DebuggerPayload
+  extraIncomplete: string[]
+  notes: RecordingNote[]
+  customFields: CustomFields | null
+}): DebuggerPayload {
+  const merged = mergePages(input.stored, input.current)
+  const { customFields: _base, events: baseEvents, ...base } = input.base
+  const events = [...merged.events, ...baseEvents].sort((a, b) => a.t - b.t)
   return {
-    notes: notes.map((note) => ({ ...note, author })),
-    pauses: pauseMarks(state.startedAt, pausesUntil(state, end)),
+    ...base,
+    events: applyPauses(events, input.startedAt, input.pauses),
+    incomplete: [...new Set([...base.incomplete, ...merged.incomplete, ...input.extraIncomplete])],
+    notes: input.notes,
+    pauses: pauseMarks(input.startedAt, input.pauses),
+    ...(input.customFields ? { customFields: input.customFields } : {}),
   }
 }
 
@@ -366,30 +382,20 @@ export async function stopVideoRecording(
     return { ok: false, error }
   }
   const pauses = pausesUntil(state, end)
-  const added = await extras(state, draft.liveNotes ?? [], end, deps)
+  const notes = await signedNotes(draft.liveNotes ?? [], () => deps.author())
   // The recorded tab first (when it is a web page), then every other tab the reporter went to on screen.
   const logTabs = [...(state.logs ? [state.tabId] : []), ...state.tabs]
   const stored = draft.pages ?? []
-
-  if (logTabs.length === 0 && stored.length === 0) {
-    const { pages: _none, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = draft
-    await deps.store.put({
-      ...rest,
-      debuggerPayload: {
-        version: DEBUGGER_PAYLOAD_VERSION,
-        capturedAt: deps.now(),
-        recordingStartedAt: state.startedAt,
-        events: [],
-        incomplete: ["not-web-page"],
-        ...added,
-      },
-      recordingStartedAt: state.startedAt,
-      ...stoppedBy,
-      status: "editing",
-      error: null,
-    })
+  const take = { startedAt: state.startedAt, pauses, stored, notes }
+  const { pages: _flushed, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = draft
+  const save = async (debuggerPayload: DebuggerPayload): Promise<CaptureResult> => {
+    await deps.store.put({ ...rest, debuggerPayload, recordingStartedAt: state.startedAt, ...stoppedBy, status: "editing", error: null })
     await openReview(state.draftId, state.tabId)
     return { ok: true, draftId: state.draftId }
+  }
+
+  if (logTabs.length === 0 && stored.length === 0) {
+    return save(recordedPayload({ ...take, current: [], base: emptyPayload(state.startedAt, deps.now()), extraIncomplete: ["not-web-page"], customFields: null }))
   }
 
   // Pages left during the recording flushed their events on the way out; the pages open now are read here.
@@ -404,37 +410,23 @@ export async function stopVideoRecording(
     const page = await openPage(tabId, keep, deps)
     if (page) current.push(page)
   }
-  const merged = mergePages(stored, current)
-  // Every load of the recorded tab since the start should have left a flushed page behind; one that did not lost its events.
-  const flushedEarlier = stored.filter((page) => (page.tabId ?? state.tabId) === state.tabId && page.documentId !== documentId).length
-  const incomplete = [...new Set([...payload.incomplete, ...merged.incomplete])]
-  if (state.logs && state.loads > flushedEarlier) incomplete.push("navigated")
-  const events = documentId ? merged.events : [...merged.events, ...payload.events].sort((a, b) => a.t - b.t)
-  // The SDK's data describes the app on the recorded tab, so other tabs' pages take no part.
   const recordedPages = stored.filter((page) => (page.tabId ?? state.tabId) === state.tabId && page.documentId !== documentId)
-  const customFields = pickCustomFields(first === state.tabId && metadata ? { metadata } : null, recordedPages, deps.now())
-  const { customFields: _final, ...pagePayload } = payload
-  const { pages: _flushed, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = draft
-  await deps.store.put({
-    ...rest,
-    // Nothing from before this take or from a pause is sent; the rest lines up with the cut video.
-    debuggerPayload: {
-      ...pagePayload,
-      events: applyPauses(events, state.startedAt, pauses),
-      incomplete,
-      ...added,
-      ...(customFields ? { customFields } : {}),
-    },
-    recordingStartedAt: state.startedAt,
-    ...stoppedBy,
-    status: "editing",
-    error: null,
-  })
-  await openReview(state.draftId, state.tabId)
-  return { ok: true, draftId: state.draftId }
+  // The SDK's data describes the app on the recorded tab, so other tabs' pages take no part.
+  const customFields = pickCustomFields(first === state.tabId && metadata ? { metadata } : null, recordedPages, deps.now()) ?? null
+  return save(
+    recordedPayload({
+      ...take,
+      current,
+      // A page that answered is in `current` already, events and all.
+      base: documentId ? { ...payload, events: [] } : payload,
+      // Every load of the recorded tab since the start should have left a flushed page behind; one that did not lost its events.
+      extraIncomplete: state.logs && state.loads > recordedPages.length ? ["navigated"] : [],
+      customFields,
+    }),
+  )
 }
 
-function emptyPayload(recordingStartedAt: number, capturedAt: number): DebuggerPayload {
+export function emptyPayload(recordingStartedAt: number, capturedAt: number): DebuggerPayload {
   return { version: DEBUGGER_PAYLOAD_VERSION, capturedAt, recordingStartedAt, events: [], incomplete: [] }
 }
 
