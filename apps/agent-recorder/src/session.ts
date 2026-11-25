@@ -93,7 +93,7 @@ const clock = (ms: number) => {
 function endedByOf(meta: AutomationDraftMeta): StopResult["endedBy"] {
   if (meta.endReason === "max-duration" || meta.endReason === "size-limit") return "limit"
   if (meta.endReason === "source-ended") return "tab-closed"
-  return meta.endReason === "error" ? "error" : "agent"
+  return meta.endReason === "error" || meta.endReason === "interrupted" ? "error" : "agent"
 }
 
 /** Why it stopped before the agent asked, so the agent knows what after that point is missing. */
@@ -107,6 +107,8 @@ function endedLine(meta: AutomationDraftMeta): string {
       return "The recorded tab closed, so the recording stopped there."
     case "error":
       return "The recorder stopped early after an error: nothing after that is in it."
+    case "interrupted":
+      return `The recording was interrupted at ${clock(meta.durationMs)}: nothing after that is in it.`
     default:
       return ""
   }

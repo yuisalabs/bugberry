@@ -109,6 +109,20 @@ describe("getReport", () => {
     expect(text).toContain("This report has no captured debugger data")
   })
 
+  test("an interrupted recording is said apart from the hooks that could not be installed", async () => {
+    const report = await sampleReport({ debuggerSummary: { ...SUMMARY, incomplete: ["interrupted", "fetch"] } })
+    const lines = (await callTool(client, "getReport", { report: report.id })).text.split("\n")
+    expect(lines).toContain("Not captured (hooks that could not be installed): fetch")
+    expect(lines).toContain("The recording was interrupted: logs of its last page are missing.")
+  })
+
+  test("an interrupted recording with every hook installed has no Not captured line", async () => {
+    const report = await sampleReport({ debuggerSummary: { ...SUMMARY, incomplete: ["interrupted"] } })
+    const { text } = await callTool(client, "getReport", { report: report.id })
+    expect(text).not.toContain("Not captured")
+    expect(text.split("\n")).toContain("The recording was interrupted: logs of its last page are missing.")
+  })
+
   test("unknown reports answer Report not found", async () => {
     const { text, isError } = await callTool(client, "getReport", { report: "BB-999" })
     expect(isError).toBe(true)

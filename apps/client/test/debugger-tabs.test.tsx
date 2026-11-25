@@ -313,6 +313,15 @@ test("Info explains a recording that moved to another page", () => {
   expect(screen.getByText(/navigated to another page during the recording/)).toBeTruthy()
 })
 
+test("Info explains a recording that was interrupted", () => {
+  const view = normalizePayload({ recordingStartedAt: 1000, incomplete: ["interrupted"], events: [] })
+  render(<DebuggerTabs report={reportFixture({ captureType: "video" })} state={{ status: "ready", view }} onRetry={() => {}} />)
+  fireEvent.click(screen.getByRole("tab", { name: /Overview/ }))
+  expect(
+    screen.getByText("The recording was interrupted, so console, network and action data from its last page is missing."),
+  ).toBeTruthy()
+})
+
 describe("video timeline", () => {
   const { events } = normalizePayload({
     recordingStartedAt: 1000,

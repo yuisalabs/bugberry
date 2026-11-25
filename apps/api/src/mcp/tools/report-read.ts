@@ -91,6 +91,7 @@ export async function reportSummary(ctx: McpContext, resolved: ResolvedReport) {
   const sdkLogs = view?.events.some((event) => event.kind === "sdk") ?? false
   const steps = nextSteps(summary, detail.captureType, sdkLogs)
   const custom = view?.customFields ?? null
+  const hooksMissing = summary.incomplete.filter((marker) => marker !== "interrupted")
 
   const lines = [
     `BB-${detail.number} · ${detail.title}`,
@@ -123,7 +124,8 @@ export async function reportSummary(ctx: McpContext, resolved: ResolvedReport) {
       : data === "unreadable"
         ? UNREADABLE_DEBUGGER
         : NO_DEBUGGER,
-    ...(summary.incomplete.length > 0 ? [`Not captured (hooks that could not be installed): ${summary.incomplete.join(", ")}`] : []),
+    ...(hooksMissing.length > 0 ? [`Not captured (hooks that could not be installed): ${hooksMissing.join(", ")}`] : []),
+    ...(summary.incomplete.includes("interrupted") ? ["The recording was interrupted: logs of its last page are missing."] : []),
     ...(topErrors.length > 0 ? ["", "Top errors:", ...topErrors.map((text) => `- ${text}`)] : []),
     ...customFieldLines(view),
     ...(view && view.notes.length > 0
