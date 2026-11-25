@@ -240,14 +240,30 @@ export async function pauseRecording(deps: RecordingFlowDeps): Promise<void> {
   const state = await deps.state.get()
   if (!state || state.pausedAt !== null) return
   const reply = await ask(deps, { type: "bugberry:offscreen-pause" })
-  if (reply.ok) await deps.state.set({ ...state, pausedAt: deps.now() })
+  if (!reply.ok) return
+  const pausedAt = deps.now()
+  await deps.state.set({ ...state, pausedAt })
+  await writePauses(state.draftId, { livePauses: state.pauses, livePausedAt: pausedAt }, deps)
 }
 
 export async function resumeRecording(deps: RecordingFlowDeps): Promise<void> {
   const state = await deps.state.get()
   if (!state || state.pausedAt === null) return
   const reply = await ask(deps, { type: "bugberry:offscreen-resume" })
-  if (reply.ok) await deps.state.set({ ...state, pauses: pausesUntil(state, deps.now()), pausedAt: null })
+  if (!reply.ok) return
+  const pauses = pausesUntil(state, deps.now())
+  await deps.state.set({ ...state, pauses, pausedAt: null })
+  await writePauses(state.draftId, { livePauses: pauses, livePausedAt: null }, deps)
+}
+
+/** A draft deleted meanwhile is left deleted. */
+async function writePauses(
+  draftId: string,
+  pauses: Required<Pick<VideoDraft, "livePauses" | "livePausedAt">>,
+  deps: RecordingFlowDeps,
+): Promise<void> {
+  const draft = await deps.store.get(draftId)
+  if (draft?.captureType === "video") await deps.store.put({ ...draft, ...pauses })
 }
 
 export async function setRecordingMic(on: boolean, deps: RecordingFlowDeps): Promise<void> {
@@ -278,7 +294,7 @@ export async function restartRecording(deps: RecordingFlowDeps): Promise<Capture
   await deps.showRecordingUi(state.tabId, false)
   await deps.showRecordingUi(state.tabId, true)
   const draft = await deps.store.get(state.draftId)
-  if (draft?.captureType === "video") await deps.store.put({ ...draft, pages: [], liveNotes: [] })
+  if (draft?.captureType === "video") await deps.store.put({ ...draft, pages: [], liveNotes: [], livePauses: [], livePausedAt: null })
   await deps.state.set({ ...state, restarting: true })
   if (state.countdown && (await deps.countdown(state.tabId)) === "cancel") return discardRecording(deps)
   const begun = await ask(deps, { type: "bugberry:offscreen-begin" })
@@ -356,7 +372,7 @@ export async function stopVideoRecording(
   const stored = draft.pages ?? []
 
   if (logTabs.length === 0 && stored.length === 0) {
-    const { pages: _none, liveNotes: _notes, ...rest } = draft
+    const { pages: _none, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = draft
     await deps.store.put({
       ...rest,
       debuggerPayload: {
@@ -398,7 +414,7 @@ export async function stopVideoRecording(
   const recordedPages = stored.filter((page) => (page.tabId ?? state.tabId) === state.tabId && page.documentId !== documentId)
   const customFields = pickCustomFields(first === state.tabId && metadata ? { metadata } : null, recordedPages, deps.now())
   const { customFields: _final, ...pagePayload } = payload
-  const { pages: _flushed, liveNotes: _notes, ...rest } = draft
+  const { pages: _flushed, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = draft
   await deps.store.put({
     ...rest,
     // Nothing from before this take or from a pause is sent; the rest lines up with the cut video.

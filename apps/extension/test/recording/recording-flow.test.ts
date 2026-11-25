@@ -1043,3 +1043,71 @@ describe("data during pauses and starts", () => {
     expect(reads.at(-1)).toEqual({ since: 1500, pauses: [{ start: 5000, end: 8000 }] })
   })
 })
+
+describe("the pauses on the draft", () => {
+  const draft = () => store.drafts.get("video-1") as { livePauses?: unknown; livePausedAt?: unknown }
+
+  test("a pause and a resume are written to the draft", async () => {
+    const controller = createRecordingController(deps)
+    await controller.start(tab, TAB_OPTIONS)
+    clock = 5000
+    await controller.pause()
+    expect(draft().livePausedAt).toBe(5000)
+    expect(draft().livePausedAt).toBe(state.peek()?.pausedAt)
+    clock = 8000
+    await controller.resume()
+    expect(draft()).toMatchObject({ livePauses: [{ start: 5000, end: 8000 }], livePausedAt: null })
+    expect(draft().livePauses).toEqual(state.peek()?.pauses)
+    expect(draft().livePausedAt).toBe(state.peek()?.pausedAt)
+  })
+
+  test("a pause or resume after the draft was deleted still works and leaves no draft", async () => {
+    const controller = createRecordingController(deps)
+    await controller.start(tab, TAB_OPTIONS)
+    store.drafts.delete("video-1")
+    clock = 5000
+    await controller.pause()
+    expect(state.peek()?.pausedAt).toBe(5000)
+    clock = 8000
+    await controller.resume()
+    expect(state.peek()?.pauses).toEqual([{ start: 5000, end: 8000 }])
+    expect(store.drafts.size).toBe(0)
+  })
+
+  test("a restart empties them", async () => {
+    const controller = createRecordingController(deps)
+    await controller.start(tab, TAB_OPTIONS)
+    clock = 3000
+    await controller.pause()
+    clock = 4000
+    await controller.resume()
+    await controller.pause()
+    await controller.restart()
+    expect(draft()).toMatchObject({ pages: [], liveNotes: [], livePauses: [], livePausedAt: null })
+  })
+
+  test("a stopped recording's draft has neither", async () => {
+    const controller = createRecordingController(deps)
+    await controller.start(tab, TAB_OPTIONS)
+    clock = 5000
+    await controller.pause()
+    clock = 8000
+    await controller.resume()
+    await controller.stop()
+    expect(draft()).not.toHaveProperty("livePauses")
+    expect(draft()).not.toHaveProperty("livePausedAt")
+  })
+
+  test("a stopped recording without logs has neither either", async () => {
+    const controller = createRecordingController(deps)
+    await controller.start({ ...tab, url: "chrome://newtab/" }, { ...TAB_OPTIONS, source: "screen" })
+    clock = 5000
+    await controller.pause()
+    clock = 8000
+    await controller.resume()
+    await controller.stop()
+    expect(draft()).toMatchObject({ debuggerPayload: { incomplete: ["not-web-page"] } })
+    expect(draft()).not.toHaveProperty("livePauses")
+    expect(draft()).not.toHaveProperty("livePausedAt")
+  })
+})
