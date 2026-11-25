@@ -40,10 +40,10 @@ async function send(sender: unknown) {
 }
 
 describe("bugberry:recover-recordings", () => {
-  test("the popup is answered", async () => {
+  test("the popup is answered, and drafts that found no room are tried again", async () => {
     const { answer, recoverInterrupted } = await send({ id: ID, url: `${ORIGIN}popup.html` })
     expect(answer).toEqual({ recovered: ["d1"] })
-    expect(recoverInterrupted).toHaveBeenCalledTimes(1)
+    expect(recoverInterrupted).toHaveBeenCalledWith({ retryNoRoom: true })
   })
 
   test("the review is answered, in a tab of its own or over a page", async () => {
@@ -53,7 +53,7 @@ describe("bugberry:recover-recordings", () => {
     ]) {
       const { answer, recoverInterrupted } = await send(sender)
       expect(answer).toEqual({ recovered: ["d1"] })
-      expect(recoverInterrupted).toHaveBeenCalledTimes(1)
+      expect(recoverInterrupted).toHaveBeenCalledWith({ retryNoRoom: true })
     }
   })
 

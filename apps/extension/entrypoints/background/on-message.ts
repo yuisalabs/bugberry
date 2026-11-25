@@ -193,7 +193,7 @@ export function createMessageListener(deps: MessageListenerDeps): MessageListene
     }
     // The popup's list and the review opening a draft both ask.
     if (isRecoverRecordingsRequest(message)) {
-      return fromExtensionPage(sender, browser.runtime.id, extensionOrigin) ? reply(recordings.recoverInterrupted()) : undefined
+      return fromExtensionPage(sender, browser.runtime.id, extensionOrigin) ? reply(recordings.recoverInterrupted({ retryNoRoom: true })) : undefined
     }
     if (replay && isReplayRequest(message)) {
       if (!fromPopup(sender, browser.runtime.id, extensionOrigin)) return undefined

@@ -245,7 +245,7 @@ export default defineBackground(() => {
 
   const recordings = createRecordingController(recordingDeps)
   // A recording cut off by a browser restart or an extension reload is finished from its saved chunks.
-  void recordings.recoverInterrupted().catch(() => {})
+  void recordings.recoverInterrupted({ retryNoRoom: false }).catch(() => {})
 
   /**
    * Where a recording stops by itself: before the server's upload limit, and at the longest recording the

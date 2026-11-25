@@ -151,6 +151,24 @@ describe("createRecorderHandler", () => {
     expect(await (chunks.finish.mock.calls[0]?.[1] as Blob).text()).toBe("take-1frames")
   })
 
+  test("a take that wrote nothing after a restart whose clear failed holds none of the old take", async () => {
+    const { handler, chunks, deliver } = setup()
+    await handler.handle(open)
+    await handler.handle({ type: "bugberry:offscreen-begin" })
+    await deliver("thrown-away")
+    chunks.clear.mockImplementationOnce(async () => {
+      throw new Error("The transaction was aborted")
+    })
+    await expect(handler.handle({ type: "bugberry:offscreen-restart" })).rejects.toThrow("The transaction was aborted")
+    expect(chunks.rows()).toMatchObject([{ take: 0 }])
+    await handler.handle({ type: "bugberry:offscreen-begin" })
+    chunks.append.mockImplementation(async () => {
+      throw new Error("no room")
+    })
+    expect(await handler.handle({ type: "bugberry:offscreen-stop" })).toMatchObject({ ok: true })
+    expect(await (chunks.finish.mock.calls[0]?.[1] as Blob).text()).toBe("")
+  })
+
   test("discard leaves no chunk", async () => {
     const { handler, chunks, deliver } = setup()
     await handler.handle(open)

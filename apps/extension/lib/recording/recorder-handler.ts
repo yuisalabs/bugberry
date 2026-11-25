@@ -23,11 +23,13 @@ export type RecorderReply =
 
 type OpenedRecording = Extract<OpenedStream, { kind: "ok" }>
 
-/** Writes one take's chunks under `draftId`; `next` numbers them across the takes of one open. */
+/**
+ * Writes one take's chunks under `draftId`; `next` numbers them across the takes of one open.
+ * Collects only its own take: a Restart whose clear failed leaves the old one's chunks behind. */
 function chunkSink(chunks: ChunkStore, draftId: string, take: number, next: () => number): ChunkSink {
   return {
     write: (blob, activeMs) => chunks.append({ draftId, n: next(), take, activeMs, at: Date.now(), blob }),
-    collect: async () => (await chunks.read(draftId)).map((chunk) => chunk.blob),
+    collect: async () => (await chunks.read(draftId)).filter((chunk) => chunk.take === take).map((chunk) => chunk.blob),
     discard: () => chunks.clear(draftId),
   }
 }

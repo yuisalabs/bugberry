@@ -230,8 +230,9 @@ export async function startVideoRecording(
       maxMs: options.maxMs,
     })
   } catch (error) {
-    // Without a recording state no Stop or Discard will come to turn the camera off.
+    // Without a recording state no Stop or Discard will come to turn off the camera or the recorder.
     await deps.hideCamera(tab.id).catch(() => {})
+    await abandon(draft.id, deps)
     throw error
   }
   await deps.setBadge(true)

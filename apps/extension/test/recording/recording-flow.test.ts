@@ -268,6 +268,14 @@ describe("startVideoRecording", () => {
     expect(micTurnedOff).toBe(0)
   })
 
+  test("a start that fails after the take began stops the recorder and leaves no draft", async () => {
+    deps.state = { ...state, set: async () => Promise.reject(new Error("storage is full")) }
+    await expect(startVideoRecording(tab, TAB_OPTIONS, deps)).rejects.toThrow("storage is full")
+    expect(sent.map((message) => message.type)).toEqual(["bugberry:offscreen-open", "bugberry:offscreen-begin", "bugberry:offscreen-discard"])
+    expect(offscreenOpen).toBe(false)
+    expect(store.drafts.size).toBe(0)
+  })
+
   test("state saved before logs existed still has logs", () => {
     expect(recordingStateFrom({ draftId: "d", tabId: 1, startedAt: 2, loads: 0 })?.logs).toBe(true)
   })
@@ -1225,7 +1233,7 @@ describe("recovering interrupted recordings", () => {
     })
     for (let i = 0; i < 20; i += 1) await Promise.resolve()
     expect(store.drafts.get("video-1")?.status).toBe("recording")
-    const recovery = controller.recoverInterrupted().then((result) => {
+    const recovery = controller.recoverInterrupted({ retryNoRoom: true }).then((result) => {
       order.push("recovery")
       return result
     })
@@ -1243,8 +1251,8 @@ describe("recovering interrupted recordings", () => {
     const recover = recoverTo("editing")
     deps.recover = recover
     const controller = createRecordingController(deps)
-    const first = controller.recoverInterrupted()
-    const second = controller.recoverInterrupted()
+    const first = controller.recoverInterrupted({ retryNoRoom: true })
+    const second = controller.recoverInterrupted({ retryNoRoom: true })
     expect(await first).toEqual({ recovered: ["old-1"] })
     expect(await second).toEqual({ recovered: [] })
     expect(recover).toHaveBeenCalledTimes(1)
@@ -1259,14 +1267,28 @@ describe("recovering interrupted recordings", () => {
       if (draftId === "old-1") throw new Error("The transaction was aborted")
       return recovered(draftId)
     }
-    expect(await createRecordingController(deps).recoverInterrupted()).toEqual({ recovered: ["old-2"] })
+    expect(await createRecordingController(deps).recoverInterrupted({ retryNoRoom: true })).toEqual({ recovered: ["old-2"] })
   })
 
   test("a draft out of room is not counted as recovered", async () => {
     await interrupted("old-1")
     deps.chunkCount = async () => 1
     deps.recover = async () => "no-room"
-    expect(await createRecordingController(deps).recoverInterrupted()).toEqual({ recovered: [] })
+    expect(await createRecordingController(deps).recoverInterrupted({ retryNoRoom: true })).toEqual({ recovered: [] })
+  })
+
+  test("a draft out of room is retried when asked, not at every worker start", async () => {
+    await interrupted("old-1")
+    const draft = store.drafts.get("old-1")
+    if (draft) store.drafts.set("old-1", { ...draft, error: NO_ROOM_ERROR })
+    await interrupted("old-2")
+    deps.chunkCount = async () => 1
+    const recover = recoverTo("editing")
+    deps.recover = recover
+    const controller = createRecordingController(deps)
+    expect(await controller.recoverInterrupted({ retryNoRoom: false })).toEqual({ recovered: ["old-2"] })
+    expect(recover).toHaveBeenCalledTimes(1)
+    expect(await controller.recoverInterrupted({ retryNoRoom: true })).toEqual({ recovered: ["old-1"] })
   })
 
   test("the recorder's build deletes an interrupted draft instead", async () => {
@@ -1275,7 +1297,7 @@ describe("recovering interrupted recordings", () => {
     deps.recorderBuild = true
     const recover = mock(async () => "recovered" as const)
     deps.recover = recover
-    expect(await createRecordingController(deps).recoverInterrupted()).toEqual({ recovered: [] })
+    expect(await createRecordingController(deps).recoverInterrupted({ retryNoRoom: true })).toEqual({ recovered: [] })
     expect(store.drafts.has("old-1")).toBe(false)
     expect(recover).not.toHaveBeenCalled()
   })
