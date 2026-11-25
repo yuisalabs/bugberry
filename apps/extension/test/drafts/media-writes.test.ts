@@ -114,13 +114,16 @@ test("ten form saves through the draft writer write no media", async () => {
 
 test("saving annotations writes no media", async () => {
   await seed(screenshot())
-  await saveAnnotations(store, "s1", [{ kind: "blur", from: { x: 1, y: 2 }, to: { x: 30, y: 40 } }])
+  const blur = { kind: "blur" as const, from: { x: 1, y: 2 }, to: { x: 30, y: 40 } }
+  await saveAnnotations(store, "s1", [blur])
+  expect(((await store.get("s1")) as ScreenshotDraft).annotations).toEqual([blur])
   expect(writes.count()).toBe(0)
 })
 
 test("taking a queued draft out of the queue writes no media", async () => {
   await seed(screenshot({ status: "queued", form, outbox: { ...queuedOutbox, screenshot: new Blob(["exported"]) } }))
   expect(await takeOutOfQueue(store, "s1", async (_name, work) => work())).toBe("taken")
+  expect((await store.get("s1"))?.status).toBe("editing")
   expect(writes.count()).toBe(0)
 })
 
@@ -135,6 +138,7 @@ test("preparing an untrimmed video writes no media", async () => {
   await seed(video())
   const draft = (await store.get("v1")) as VideoDraft
   await prepareVideo(draft, { store, trimVideo: async () => new Blob(["never"]) })
+  expect(((await store.get("v1")) as VideoDraft).sendStarted).toBe(true)
   expect(writes.count()).toBe(0)
 })
 

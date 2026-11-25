@@ -50,7 +50,7 @@ test("a trimmed recording sends only the kept part, video and logs", async () =>
       captureType: "video",
       page: { url: "https://shop.test/checkout", title: "Checkout" },
       device: { browser: "Chrome 141", os: "Windows", viewport: "1440x900" },
-      video: new Blob(chunks, { type: "video/webm" }),
+      video: null,
       durationMs: 4000,
       recordingStartedAt: startedAt,
       debuggerPayload: {
@@ -69,15 +69,22 @@ test("a trimmed recording sends only the kept part, video and logs", async () =>
       session: null,
       form: null,
     }
+    // As the extension stores it: the record without its video, and the video in a row of its own.
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("bugberry", 1)
-      request.onupgradeneeded = () => request.result.createObjectStore("drafts", { keyPath: "id" })
+      const request = indexedDB.open("bugberry", 2)
+      request.onupgradeneeded = () => {
+        const opened = request.result
+        if (!opened.objectStoreNames.contains("drafts")) opened.createObjectStore("drafts", { keyPath: "id" })
+        if (!opened.objectStoreNames.contains("media")) opened.createObjectStore("media", { keyPath: ["draftId", "name"] })
+        if (!opened.objectStoreNames.contains("chunks")) opened.createObjectStore("chunks", { keyPath: ["draftId", "n"] })
+      }
       request.onsuccess = () => resolve(request.result)
       request.onerror = () => reject(request.error)
     })
     await new Promise((resolve, reject) => {
-      const transaction = database.transaction("drafts", "readwrite")
+      const transaction = database.transaction(["drafts", "media"], "readwrite")
       transaction.objectStore("drafts").put(draft)
+      transaction.objectStore("media").put({ draftId: id, name: "video", blob: new Blob(chunks, { type: "video/webm" }) })
       transaction.oncomplete = resolve
       transaction.onerror = () => reject(transaction.error)
     })
