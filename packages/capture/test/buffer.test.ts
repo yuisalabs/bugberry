@@ -114,6 +114,69 @@ describe("createEventBuffer", () => {
     expect(second.responseBody).toBe("filled in later")
   })
 
+  test("the age cut applies to every kept event, not only the first pushed", () => {
+    let now = 0
+    const buffer = createEventBuffer({ maxAgeMs: 1000, now: () => now })
+    buffer.push(log(900, "recent"))
+    buffer.push(log(100, "started earlier"))
+    buffer.push(log(950, "latest"))
+    now = 1200
+    expect(buffer.snapshot().map((event) => event.t)).toEqual([900, 950])
+  })
+
+  test("an old event pushed late is dropped on the next read", () => {
+    let now = 5000
+    const buffer = createEventBuffer({ maxAgeMs: 1000, now: () => now })
+    buffer.push(log(4500))
+    const stale = sdk(100)
+    buffer.push(stale)
+    expect(buffer.has(stale)).toBe(false)
+    expect(buffer.snapshot().map((event) => event.t)).toEqual([4500])
+  })
+
+  test("the oldest of a kind is the first pushed, not the earliest t", () => {
+    const buffer = createEventBuffer({ maxEvents: 1000, now: () => 100_000 })
+    buffer.push(resource(50_000))
+    for (let t = 1; t <= MAX_RESOURCE_EVENTS; t++) buffer.push(resource(t))
+    const kept = buffer.snapshot()
+    expect(kept).toHaveLength(MAX_RESOURCE_EVENTS)
+    expect(kept.some((event) => event.t === 50_000)).toBe(false)
+    expect(kept[0]?.t).toBe(1)
+  })
+
+  test("over the total cap, the first pushed goes even when its t is the latest", () => {
+    const buffer = createEventBuffer({ maxEvents: 3, now: () => 10 })
+    for (const t of [9, 4, 3, 2]) buffer.push(log(t))
+    expect(buffer.snapshot().map((event) => event.t)).toEqual([2, 3, 4])
+  })
+
+  test("has() compares by identity", () => {
+    const buffer = createEventBuffer({ now: () => 10 })
+    buffer.push(log(5, "same"))
+    expect(buffer.has(log(5, "same"))).toBe(false)
+  })
+
+  test("resources dropped for age no longer count toward their cap", () => {
+    let now = 0
+    const buffer = createEventBuffer({ maxAgeMs: 1000, now: () => now })
+    for (let i = 0; i < MAX_RESOURCE_EVENTS; i++) buffer.push(resource(0))
+    now = 5000
+    for (let t = 4000; t < 4000 + MAX_RESOURCE_EVENTS; t++) buffer.push(resource(t))
+    const kept = buffer.snapshot()
+    expect(kept).toHaveLength(MAX_RESOURCE_EVENTS)
+    expect(kept[0]?.t).toBe(4000)
+  })
+
+  test("after clear, the per-kind caps count from zero", () => {
+    const buffer = createEventBuffer({ maxEvents: 1000, now: () => 100_000 })
+    for (let t = 0; t < MAX_RESOURCE_EVENTS; t++) buffer.push(resource(t))
+    buffer.clear()
+    for (let t = 1000; t < 1000 + MAX_RESOURCE_EVENTS; t++) buffer.push(resource(t))
+    const kept = buffer.snapshot()
+    expect(kept).toHaveLength(MAX_RESOURCE_EVENTS)
+    expect(kept[0]?.t).toBe(1000)
+  })
+
   test("clear empties the buffer", () => {
     const buffer = createEventBuffer()
     buffer.push(log(Date.now()))
