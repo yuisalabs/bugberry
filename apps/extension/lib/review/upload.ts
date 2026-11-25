@@ -103,9 +103,28 @@ export function sameForm(a: ReportForm | null, b: ReportForm): boolean {
   return a !== null && fixed(a) === fixed(b)
 }
 
-export async function sha256(blob: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer())
+const WHOLE_FINGERPRINT_LIMIT = 8 * 1024 * 1024
+const FINGERPRINT_EDGE = 1024 * 1024
+
+async function sha256Hex(data: BufferSource): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", data)
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+}
+
+/**
+ * Recognises the media an upload session was made for. A long video is not read whole: its size and its first and
+ * last megabyte tell an annotated or trimmed one apart. The `part:` prefix keeps it from matching a whole-file hash.
+ */
+export async function fingerprint(blob: Blob): Promise<string> {
+  if (blob.size <= WHOLE_FINGERPRINT_LIMIT) return sha256Hex(await blob.arrayBuffer())
+  const size = new TextEncoder().encode(`${blob.size}:`)
+  const head = new Uint8Array(await blob.slice(0, FINGERPRINT_EDGE).arrayBuffer())
+  const tail = new Uint8Array(await blob.slice(blob.size - FINGERPRINT_EDGE).arrayBuffer())
+  const data = new Uint8Array(size.length + head.length + tail.length)
+  data.set(size)
+  data.set(head, size.length)
+  data.set(tail, size.length + head.length)
+  return `part:${await sha256Hex(data)}`
 }
 
 function messageOf(error: unknown): string {
@@ -165,7 +184,7 @@ async function submitUnlocked(
   }
   // A session fixes the server, the media and the report fields, so a change in any of them needs a new one.
   // Size alone is not enough: an annotation can change the picture without changing the byte count.
-  const mediaHash = await sha256(media)
+  const mediaHash = await fingerprint(media)
   const reusable =
     draft.session &&
     (draft.session.serverUrl ?? deps.serverUrl) === deps.serverUrl &&
@@ -254,9 +273,7 @@ async function submitUnlocked(
           await deps.putFile(split.parts[index] as UploadTarget, body, partProgress)
         }
         current = { ...(current as UploadSessionState), mediaPartsUploaded: index + 1 }
-        // Kept in memory only: saving the draft writes the whole video again, too much for every part. The save
-        // once the file is up, or the one marking the draft failed, keeps it.
-        draft = { ...draft, session: current }
+        await save({ session: current })
       }
     }
 

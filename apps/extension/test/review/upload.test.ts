@@ -3,7 +3,7 @@ import { type CaptureEvent, decodeDebuggerPayload } from "@bugberry/capture"
 import { ApiError, type CreateUploadBody, type UploadSession } from "../../lib/server/api"
 import type { DraftStore } from "../../lib/drafts/draft-store"
 import type { ReportDraft, UploadTarget } from "../../lib/shared/types"
-import { fetchPut, LOCKED, type PutRequest, putFile, putTimeoutMs, type ReportForm, sha256, submitDraft, type UploadDeps, type UploadProgress } from "../../lib/review/upload"
+import { fetchPut, fingerprint, LOCKED, type PutRequest, putFile, putTimeoutMs, type ReportForm, submitDraft, type UploadDeps, type UploadProgress } from "../../lib/review/upload"
 
 const form: ReportForm = { workspaceId: "w1", projectId: "p1", title: "Pay button fails", description: "", priority: "high", visibility: "internal" }
 
@@ -184,7 +184,7 @@ describe("thumbnails", () => {
       ...draft,
       form,
       debuggerGzip: new Blob(["gz"]),
-      session: { ...oldSession, mediaSize: media.size, mediaHash: await sha256(media), mediaUploaded: true, debuggerUploaded: true },
+      session: { ...oldSession, mediaSize: media.size, mediaHash: await fingerprint(media), mediaUploaded: true, debuggerUploaded: true },
     })
     await submitDraft("d1", form, media, deps, thumb)
     expect(calls).toEqual(["finalize:r7"])
@@ -506,28 +506,35 @@ describe("media in parts", () => {
     expect(calls.at(-1)).toBe("finalize:r1")
   })
 
-  test("the draft is written as often for ten parts as for three: never once per part", async () => {
-    const original = await store.get("d1")
-    if (!original) throw new Error("expected the draft")
-    let writes = 0
-    const put = store.put
-    store.put = async (draft) => {
-      writes++
-      await put(draft)
+  test("the parts already up are saved as each one arrives", async () => {
+    let created = 0
+    deps.api.createUpload = async () => {
+      created++
+      return {
+        ...session("r1"),
+        mediaUpload: null,
+        mediaParts: { partSize: 3, parts: [target("r1-part1"), target("r1-part2"), target("r1-part3"), target("r1-part4")] },
+      }
     }
-    await submitDraft("d1", form, video, deps)
-    const threeParts = writes
+    let savedWhenThirdStarted: number | undefined
+    deps.putFile = async (uploadTarget, body) => {
+      if (uploadTarget.url.endsWith("r1-part3")) {
+        // What a browser closed during the third part would leave behind.
+        savedWhenThirdStarted = (await store.get("d1"))?.session?.mediaPartsUploaded
+        throw new ApiError(400, "upload_failed", "Upload failed (HTTP 400)")
+      }
+      calls.push(`put:${uploadTarget.url.split("/").at(-1)}`)
+      uploaded.set(uploadTarget.url, body)
+    }
+    await expect(submitDraft("d1", form, video, deps)).rejects.toThrow("HTTP 400")
+    expect(savedWhenThirdStarted).toBe(2)
+    expect((await store.get("d1"))?.session?.mediaPartsUploaded).toBe(2)
 
-    await put(original)
-    writes = 0
-    deps.api.createUpload = async () => ({
-      ...session("r9"),
-      mediaUpload: null,
-      mediaParts: { partSize: 1, parts: Array.from({ length: 10 }, (_, index) => target(`r9-part${index + 1}`)) },
-    })
+    const sent: string[] = []
+    deps.putFile = async (uploadTarget) => void sent.push(uploadTarget.url)
     await submitDraft("d1", form, video, deps)
-    expect(calls.filter((call) => call.startsWith("put:r9-part"))).toHaveLength(10)
-    expect(writes).toBe(threeParts)
+    expect(sent.filter((url) => url.includes("part"))).toEqual([target("r1-part3").url, target("r1-part4").url])
+    expect(created).toBe(1)
   })
 
   test("an expired part link is signed again and the same upload goes on", async () => {
@@ -600,7 +607,7 @@ describe("sessions and servers", () => {
         ...session("r7"),
         ...(serverUrl ? { serverUrl } : {}),
         mediaSize: media.size,
-        mediaHash: await sha256(media),
+        mediaHash: await fingerprint(media),
         mediaUploaded: true,
         debuggerUploaded: true,
         thumbnailUploaded: true,
@@ -646,6 +653,76 @@ describe("sessions and servers", () => {
     calls = []
     await submitDraft("d1", form, media, deps)
     expect(calls).toEqual(["finalize:r1"])
+  })
+})
+
+describe("recognising the media", () => {
+  const MB = 1024 * 1024
+  const bytes = (size: number) => {
+    const array = new Uint8Array(size)
+    for (let index = 0; index < size; index++) array[index] = index % 251
+    return array
+  }
+  const changed = (source: Uint8Array, offset: number) => {
+    const copy = source.slice()
+    copy[offset] = (copy[offset] ?? 0) ^ 0xff
+    return copy
+  }
+
+  test("a file up to 8 MB is fingerprinted whole", async () => {
+    const original = bytes(8 * MB)
+    const same = await fingerprint(new Blob([original]))
+    expect(await fingerprint(new Blob([original.slice()]))).toBe(same)
+    expect(await fingerprint(new Blob([changed(original, 4 * MB)]))).not.toBe(same)
+  })
+
+  test("a larger file is fingerprinted by its size, its first megabyte and its last", async () => {
+    const original = bytes(9 * MB)
+    const realSlice = Blob.prototype.slice
+    const realArrayBuffer = Blob.prototype.arrayBuffer
+    let sliced = 0
+    const reads: number[] = []
+    let print: string
+    try {
+      Blob.prototype.slice = function (this: Blob, ...args: Parameters<Blob["slice"]>) {
+        const part = realSlice.apply(this, args)
+        sliced += part.size
+        return part
+      }
+      Blob.prototype.arrayBuffer = function (this: Blob) {
+        reads.push(this.size)
+        return realArrayBuffer.call(this)
+      }
+      print = await fingerprint(new Blob([original]))
+    } finally {
+      Blob.prototype.slice = realSlice
+      Blob.prototype.arrayBuffer = realArrayBuffer
+    }
+    expect(sliced).toBeLessThanOrEqual(2 * MB)
+    expect(Math.max(...reads)).toBeLessThanOrEqual(MB)
+
+    expect(await fingerprint(new Blob([changed(original, 4 * MB)]))).toBe(print)
+    expect(await fingerprint(new Blob([changed(original, 10)]))).not.toBe(print)
+    expect(await fingerprint(new Blob([changed(original, 9 * MB - 10)]))).not.toBe(print)
+    expect(await fingerprint(new Blob([original, new Uint8Array([7])]))).not.toBe(print)
+  })
+
+  test("a session saved with a full SHA-256 starts one new upload", async () => {
+    const large = new Blob([bytes(9 * MB)], { type: "video/webm" })
+    const digest = await crypto.subtle.digest("SHA-256", await large.arrayBuffer())
+    const oldHash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")
+    expect(oldHash).toHaveLength(64)
+    const draft = await store.get("d1")
+    if (!draft) throw new Error("expected draft")
+    await store.put({
+      ...draft,
+      form,
+      debuggerGzip: new Blob(["gz"]),
+      session: { ...session("r7"), serverUrl: "https://b.test", mediaSize: large.size, mediaHash: oldHash, mediaUploaded: true, debuggerUploaded: true, thumbnailUploaded: true },
+    })
+    const result = await submitDraft("d1", form, large, deps)
+    expect(calls.filter((call) => call === "createUpload")).toHaveLength(1)
+    expect(result.id).toBe("r1")
   })
 })
 

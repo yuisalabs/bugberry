@@ -42,7 +42,7 @@ export interface UploadSessionState {
   debuggerUpload: UploadTarget | null
   /** Size declared to the server; a different media size needs a new session. */
   mediaSize: number
-  /** SHA-256 of the media the session was created for; different content needs a new session. */
+  /** Fingerprint of the media the session was created for (see `fingerprint`); different content needs a new session. */
   mediaHash?: string
   mediaUploaded: boolean
   debuggerUploaded: boolean
