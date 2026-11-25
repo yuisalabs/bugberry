@@ -272,6 +272,17 @@ describe("not ready to send", () => {
     expect(button("Capture visible area")).toBeTruthy()
   })
 
+  test("saved drafts that can't be opened: a warning that nothing was deleted, and the tiles stay", () => {
+    view({ draftsUnreadable: true })
+    expect(
+      screen.getByText("Couldn't open your saved drafts. Free some disk space and reopen the extension. Nothing was deleted."),
+    ).toBeTruthy()
+    expect(button("Capture visible area")).toBeTruthy()
+    cleanup()
+    view()
+    expect(screen.queryByText(/Couldn't open your saved drafts/)).toBeNull()
+  })
+
   test("an error shows as an alert", () => {
     view({ error: "Microphone is blocked. Allow it for BugBerry in Chrome's site settings." })
     expect(screen.getByRole("alert").textContent).toBe("Microphone is blocked. Allow it for BugBerry in Chrome's site settings.")

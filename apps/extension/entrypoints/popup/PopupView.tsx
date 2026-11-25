@@ -52,6 +52,8 @@ export interface PopupViewProps {
   live: PopupRecordingStatus | undefined
   activeTabId: number | null
   drafts: ReportDraft[]
+  /** True when the drafts couldn't be read at all, as when an upgrade ran out of disk; `drafts` is then empty. */
+  draftsUnreadable?: boolean
   /** Drafts whose lock a page or the background holds right now. */
   sending: string[]
   /** Reports the background sent while the popup was closed. */
@@ -200,6 +202,9 @@ export function PopupView(props: PopupViewProps) {
             </AriaButton>
           </span>
         </Strip>
+      )}
+      {props.draftsUnreadable && (
+        <Strip tone="warning">Couldn't open your saved drafts. Free some disk space and reopen the extension. Nothing was deleted.</Strip>
       )}
       {!props.hostAccess && (
         <Strip tone="warning">
