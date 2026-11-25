@@ -14,7 +14,7 @@ import { newOutbox } from "../../lib/drafts/outbox"
 import { type EditorDeps, loadDestination, loadEditor, loadProjects } from "../../lib/review/editor-load"
 import { limitsFor } from "../../lib/server/limits"
 import { currentCoordinates, locationForSend, toggleCity } from "../../lib/review/location"
-import type { OutboxFlushRequest, ReviewAgainRequest, ReviewAnotherRequest } from "../../lib/shared/messages"
+import type { OutboxFlushRequest, RecoverRecordingsRequest, ReviewAgainRequest, ReviewAnotherRequest } from "../../lib/shared/messages"
 import { isSignedOut } from "../../lib/drafts/popup"
 import { reviewMarkers, trimPayload } from "../../lib/review/review-data"
 import { draftKept, draftWithNotes, trimLocked } from "../../lib/review/review-draft"
@@ -57,6 +57,7 @@ const editorDeps: Omit<EditorDeps, "createObjectURL"> = {
   lastWorkspaceId: () => lastWorkspaceStorage.get(),
   listProjects: (settings, workspaceId) => apiOf(settings).listProjects(workspaceId),
   createImageBitmap: (blob) => createImageBitmap(blob),
+  recoverRecordings: () => browser.runtime.sendMessage({ type: "bugberry:recover-recordings" } satisfies RecoverRecordingsRequest),
 }
 
 type Loaded = {

@@ -7,6 +7,7 @@ import {
   choiceOf,
   controlError,
   countText,
+  draftLister,
   draftNote,
   isSignedOut,
   sendingDraftIds,
@@ -33,6 +34,73 @@ describe("draftNote and canDelete", () => {
     expect(draftNote(draft("uploading"), { recording: false })).toBe("(upload interrupted)")
     expect(draftNote(draft("failed"), { recording: false })).toBe("(failed)")
     expect(draftNote(draft("editing"), { recording: false })).toBeNull()
+  })
+
+  test("a recording put back together after an interruption says so until it is sent", () => {
+    const recovered = (status: ReportDraft["status"]) => ({ id: "d1", status, captureType: "video", endReason: "interrupted" }) as ReportDraft
+    expect(draftNote(recovered("editing"), { recording: false })).toBe("(recovered)")
+    expect(draftNote(recovered("failed"), { recording: false })).toBe("(failed)")
+    expect(draftNote(recovered("uploading"), { recording: false })).toBe("(upload interrupted)")
+    expect(draftNote(recovered("queued"), { recording: false })).toBe("(waiting for connection)")
+    expect(draftNote(recovered("recording"), { recording: false })).toBe("(recording interrupted)")
+  })
+})
+
+describe("draftLister", () => {
+  const IDLE = { recording: false as const }
+  const recording = (id: string, video: Blob | null = null) =>
+    ({ id, status: "recording", captureType: "video", video }) as ReportDraft
+  const editing = (id: string) => ({ id, status: "editing", captureType: "video", video: new Blob(["v"]) }) as ReportDraft
+
+  function setup(lists: ReportDraft[][], chunks: Record<string, number> = {}, recover: () => Promise<unknown> = async () => ({ recovered: [] })) {
+    const shown: string[][] = []
+    let listed = 0
+    let sent = 0
+    const list = draftLister({
+      list: async () => lists[Math.min(listed++, lists.length - 1)] as ReportDraft[],
+      chunkCount: async (id) => chunks[id] ?? 0,
+      recover: () => {
+        sent++
+        return recover()
+      },
+    })
+    const show = (drafts: ReportDraft[]) => shown.push(drafts.map((d) => `${d.id}:${d.status}`))
+    return { list: (live = IDLE as never) => list(Promise.resolve(live), show), shown, sent: () => sent }
+  }
+
+  test("with an interrupted recording, asks the background once and lists again after its answer", async () => {
+    const { list, shown, sent } = setup([[recording("d1"), editing("d2")], [editing("d1"), editing("d2")]], { d1: 3 })
+    await list()
+    expect(sent()).toBe(1)
+    expect(shown).toEqual([
+      ["d1:recording", "d2:editing"],
+      ["d1:editing", "d2:editing"],
+    ])
+  })
+
+  test("a draft still recording after the answer is not asked for again while the popup is open", async () => {
+    const { list, shown, sent } = setup([[recording("d1", new Blob(["v"]))]])
+    await list()
+    await list()
+    expect(sent()).toBe(1)
+    expect(shown).toHaveLength(3)
+  })
+
+  test("asks nothing when no recording was interrupted", async () => {
+    const live = { recording: true as const, draftId: "d3", tabId: 1, startedAt: 0 }
+    const { list, shown, sent } = setup([[editing("d1"), recording("d2"), recording("d3")]], { d3: 2 })
+    await list(live as never)
+    expect(sent()).toBe(0)
+    expect(shown).toHaveLength(1)
+  })
+
+  test("when the background can't be asked, the first list stays", async () => {
+    const { list, shown, sent } = setup([[recording("d1")], [editing("d1")]], { d1: 1 }, async () => {
+      throw new Error("no receiver")
+    })
+    await list()
+    expect(sent()).toBe(1)
+    expect(shown).toEqual([["d1:recording"]])
   })
 })
 

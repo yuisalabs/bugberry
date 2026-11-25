@@ -20,10 +20,10 @@ const draft = {
   debuggerPayload: { version: 1, capturedAt: 50_000, recordingStartedAt: 1000, incomplete: [], events: [] },
 } as ReportDraft
 
-function view() {
+function view(shown: ReportDraft = draft) {
   const props: ReviewViewProps = {
     embedded: false,
-    draft,
+    draft: shown,
     media: <div>media</div>,
     workspaces: [{ id: "w1", name: "Cuy" } as ReviewViewProps["workspaces"][number]],
     workspaceId: "w1",
@@ -88,4 +88,34 @@ test("Save to and the AI row stay at the top, Project to the alerts at the botto
   for (const part of ["top", "bottom"]) {
     expect((document.querySelector(`[data-review-part="${part}"]`) as HTMLElement).className).toContain("shrink-0")
   }
+})
+
+describe("a recording that was interrupted", () => {
+  const interrupted = (incomplete: string[]) =>
+    ({
+      ...draft,
+      endReason: "interrupted",
+      durationMs: 761_000,
+      debuggerPayload: { version: 1, capturedAt: 50_000, recordingStartedAt: 1000, incomplete, events: [] },
+    }) as ReportDraft
+
+  test("says where it ends and that the last page's logs are missing", () => {
+    view(interrupted(["interrupted"]))
+    const notice = screen.getByText(
+      "This recording was interrupted and ends at 12:41. The console, network and actions of the last page are missing.",
+    )
+    expect(notice.getAttribute("role")).toBe("status")
+    expect(screen.queryByText(/stopped by itself/)).toBeNull()
+  })
+
+  test("with the last page's logs read, says only where it ends", () => {
+    view(interrupted([]))
+    expect(screen.getByText("This recording was interrupted and ends at 12:41.")).toBeTruthy()
+  })
+
+  test("a recording stopped at the limit says that, not this", () => {
+    view({ ...draft, endReason: "max-duration", stoppedAtLimitMs: 120_000 } as ReportDraft)
+    expect(screen.getByText("The recording stopped by itself at 2:00, the longest allowed.")).toBeTruthy()
+    expect(screen.queryByText(/was interrupted/)).toBeNull()
+  })
 })
