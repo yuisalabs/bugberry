@@ -11,20 +11,20 @@ export interface DraftStore {
 
 export const DRAFT_DATABASE_VERSION = 2
 
-const DRAFTS = "drafts"
+export const DRAFTS = "drafts"
 /** One Blob per row, so a field write never copies a draft's video. */
-const MEDIA = "media"
-/** A recording's pieces as they are made; nothing writes them yet. */
-const CHUNKS = "chunks"
+export const MEDIA = "media"
+/** A recording's pieces as they are made, until Stop joins them into the draft's video. */
+export const CHUNKS = "chunks"
 
-interface MediaRow {
+export interface MediaRow {
   draftId: string
   name: MediaName
   blob: Blob
 }
 
 /** The rows of one draft in `media` or `chunks`, whose keys start with its id. */
-const rowsOf = (id: string) => IDBKeyRange.bound([id], [id, []])
+export const rowsOf = (id: string) => IDBKeyRange.bound([id], [id, []])
 
 /**
  * Version 1 kept each draft's Blobs in its record. Any error aborts the upgrade, which leaves version 1 as it was
@@ -58,7 +58,7 @@ function openDatabase(factory: IDBFactory, name: string, version: number): Promi
   })
 }
 
-function finished(transaction: IDBTransaction): Promise<void> {
+export function finished(transaction: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = () => resolve()
     transaction.onerror = (event) => reject((event.target as IDBRequest).error ?? transaction.error)
@@ -103,6 +103,35 @@ async function moveLegacyDrafts(
   }
   // Only once every draft is safe in the new database.
   factory.deleteDatabase(LEGACY_DRAFT_DATABASE)
+}
+
+/**
+ * Opens the drafts database on first call and hands back the same connection after. A failed open is forgotten,
+ * so the next call tries again.
+ */
+export function connectDraftDatabase(
+  factory: IDBFactory,
+  databaseName: string,
+  prepare: (database: IDBDatabase) => Promise<void> = async () => {},
+): () => Promise<IDBDatabase> {
+  let database: Promise<IDBDatabase> | null = null
+  return () => {
+    if (database) return database
+    const opening = openDatabase(factory, databaseName, DRAFT_DATABASE_VERSION).then(async (opened) => {
+      // Another page's upgrade waits until every connection closes; the next call here opens again.
+      opened.onversionchange = () => {
+        opened.close()
+        if (database === opening) database = null
+      }
+      await prepare(opened)
+      return opened
+    })
+    opening.catch(() => {
+      if (database === opening) database = null
+    })
+    database = opening
+    return opening
+  }
 }
 
 /** Drafts live in the extension's own IndexedDB, shared by the background worker and extension pages. */
@@ -167,27 +196,12 @@ export function createIndexedDbDraftStore(factory: IDBFactory = indexedDB, datab
     for (const [key, blob] of written) seen.set(blob, { key, generation: bump(key) })
   }
 
-  let database: Promise<IDBDatabase> | null = null
-  const db = () => {
-    if (database) return database
-    const opening = openDatabase(factory, databaseName, DRAFT_DATABASE_VERSION).then(async (opened) => {
-      // Another page's upgrade waits until every connection closes; the next call here opens again.
-      opened.onversionchange = () => {
-        opened.close()
-        if (database === opening) database = null
-      }
-      if (databaseName === DRAFT_DATABASE) {
-        // Losing an old draft is worse than keeping a copy, so a failed move only waits for the next open.
-        await moveLegacyDrafts(factory, opened, putDraft).catch(() => {})
-      }
-      return opened
-    })
-    opening.catch(() => {
-      if (database === opening) database = null
-    })
-    database = opening
-    return opening
-  }
+  const db = connectDraftDatabase(factory, databaseName, async (opened) => {
+    if (databaseName === DRAFT_DATABASE) {
+      // Losing an old draft is worse than keeping a copy, so a failed move only waits for the next open.
+      await moveLegacyDrafts(factory, opened, putDraft).catch(() => {})
+    }
+  })
 
   return {
     async put(draft) {
