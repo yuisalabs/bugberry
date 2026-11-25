@@ -77,6 +77,7 @@ export function App() {
   }, [])
   const [prefs, setPrefs] = useState<CapturePrefs>(DEFAULT_CAPTURE_PREFS)
   const [drafts, setDrafts] = useState<Awaited<ReturnType<typeof store.list>>>([])
+  const [draftsUnreadable, setDraftsUnreadable] = useState(false)
   const [sending, setSending] = useState<string[]>([])
   const [sentAway, setSentAway] = useState<SentAway[]>([])
   const [recording, setRecording] = useState<RecordingStatus | undefined>(undefined)
@@ -150,7 +151,13 @@ export function App() {
 
   /** The unsent drafts, and the recording they are checked against; read again once a Discard removed one. */
   const readDrafts = () => {
-    store.list().then(setDrafts)
+    store.list().then(
+      (listed) => {
+        setDrafts(listed)
+        setDraftsUnreadable(false)
+      },
+      () => setDraftsUnreadable(true),
+    )
     void sentAwayStorage.list().then(setSentAway)
     void navigator.locks
       .query()
@@ -361,6 +368,7 @@ export function App() {
         live={live}
         activeTabId={activeTab?.id ?? null}
         drafts={drafts}
+        draftsUnreadable={draftsUnreadable}
         sending={sending}
         sentAway={sentAway}
         onOpenSent={(sent) => {
