@@ -1,5 +1,6 @@
 import type { Shape } from "../annotate/annotations"
 import type { ReportDraft } from "../shared/types"
+import { joinDraft, MEDIA_NAMES, type MediaName, splitDraft, type StoredDraft } from "./draft-media"
 
 export interface DraftStore {
   put(draft: ReportDraft): Promise<void>
@@ -8,25 +9,41 @@ export interface DraftStore {
   delete(id: string): Promise<void>
 }
 
-const STORE = "drafts"
+export const DRAFT_DATABASE_VERSION = 2
 
-function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
+const DRAFTS = "drafts"
+/** One Blob per row, so a field write never copies a draft's video. */
+const MEDIA = "media"
+/** A recording's pieces as they are made; nothing writes them yet. */
+const CHUNKS = "chunks"
+
+interface MediaRow {
+  draftId: string
+  name: MediaName
+  blob: Blob
+}
+
+/** The rows of one draft in `media` or `chunks`, whose keys start with its id. */
+const rowsOf = (id: string) => IDBKeyRange.bound([id], [id, []])
+
+function openDatabase(factory: IDBFactory, name: string, version: number): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = factory.open(name, 1)
+    const request = factory.open(name, version)
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(STORE, { keyPath: "id" })
+      const database = request.result
+      if (!database.objectStoreNames.contains(DRAFTS)) database.createObjectStore(DRAFTS, { keyPath: "id" })
+      if (!database.objectStoreNames.contains(MEDIA)) database.createObjectStore(MEDIA, { keyPath: ["draftId", "name"] })
+      if (!database.objectStoreNames.contains(CHUNKS)) database.createObjectStore(CHUNKS, { keyPath: ["draftId", "n"] })
     }
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
   })
 }
 
-function run<T>(database: IDBDatabase, mode: IDBTransactionMode, action: (store: IDBObjectStore) => IDBRequest<T>) {
-  return new Promise<T>((resolve, reject) => {
-    const transaction = database.transaction(STORE, mode)
-    const request = action(transaction.objectStore(STORE))
-    transaction.oncomplete = () => resolve(request.result)
-    transaction.onerror = () => reject(transaction.error)
+function finished(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve()
+    transaction.onerror = (event) => reject((event.target as IDBRequest).error ?? transaction.error)
     transaction.onabort = () => reject(transaction.error)
   })
 }
@@ -45,14 +62,23 @@ async function databaseExists(factory: IDBFactory, name: string): Promise<boolea
  * Moves the drafts of the database's old name into `database`, then deletes the old one. A draft already in the
  * new database stays as it is, so running twice (two extension pages opening at once) changes nothing.
  */
-async function moveLegacyDrafts(factory: IDBFactory, database: IDBDatabase): Promise<void> {
+async function moveLegacyDrafts(
+  factory: IDBFactory,
+  database: IDBDatabase,
+  put: (database: IDBDatabase, draft: ReportDraft) => Promise<void>,
+): Promise<void> {
   if (!(await databaseExists(factory, LEGACY_DRAFT_DATABASE))) return
-  const legacy = await openDatabase(factory, LEGACY_DRAFT_DATABASE)
+  const legacy = await openDatabase(factory, LEGACY_DRAFT_DATABASE, 1)
   try {
-    const drafts = (await run(legacy, "readonly", (store) => store.getAll())) as ReportDraft[]
-    const kept = new Set((await run(database, "readonly", (store) => store.getAllKeys())) as IDBValidKey[])
-    for (const draft of drafts) {
-      if (!kept.has(draft.id)) await run(database, "readwrite", (store) => store.put(draft))
+    const reading = legacy.transaction(DRAFTS, "readonly")
+    const drafts = reading.objectStore(DRAFTS).getAll()
+    await finished(reading)
+    const listing = database.transaction(DRAFTS, "readonly")
+    const keys = listing.objectStore(DRAFTS).getAllKeys()
+    await finished(listing)
+    const kept = new Set(keys.result)
+    for (const draft of drafts.result as ReportDraft[]) {
+      if (!kept.has(draft.id)) await put(database, draft)
     }
   } finally {
     legacy.close()
@@ -63,31 +89,115 @@ async function moveLegacyDrafts(factory: IDBFactory, database: IDBDatabase): Pro
 
 /** Drafts live in the extension's own IndexedDB, shared by the background worker and extension pages. */
 export function createIndexedDbDraftStore(factory: IDBFactory = indexedDB, databaseName = DRAFT_DATABASE): DraftStore {
+  // A Blob is left unwritten only while it is the one this instance last wrote or handed out for that draft and
+  // name. Generations come from one counter, so a key dropped by `delete` never matches an older Blob again.
+  const seen = new WeakMap<Blob, { key: string; generation: number }>()
+  const generations = new Map<string, number>()
+  let clock = 0
+  const keyOf = (draftId: string, name: MediaName) => `${draftId}\u0000${name}`
+  const bump = (key: string) => {
+    generations.set(key, ++clock)
+    return clock
+  }
+  const remember = (row: MediaRow) => {
+    const key = keyOf(row.draftId, row.name)
+    seen.set(row.blob, { key, generation: generations.get(key) ?? bump(key) })
+  }
+
+  /** Puts the draft together from its record and its rows; null when it can't be, as if it weren't there. */
+  const hand = (record: StoredDraft, rows: MediaRow[]): ReportDraft | null => {
+    const media: Partial<Record<MediaName, Blob>> = {}
+    for (const row of rows) media[row.name] = row.blob
+    const draft = joinDraft(record, media)
+    if (draft) rows.forEach(remember)
+    return draft
+  }
+
+  const putDraft = async (database: IDBDatabase, draft: ReportDraft) => {
+    const { record, media } = splitDraft(draft)
+    const transaction = database.transaction([DRAFTS, MEDIA], "readwrite")
+    const rows = transaction.objectStore(MEDIA)
+    transaction.objectStore(DRAFTS).put(record)
+    const written: Array<[string, Blob]> = []
+    const emptied: string[] = []
+    for (const name of MEDIA_NAMES) {
+      const key = keyOf(draft.id, name)
+      const blob = media[name]
+      if (!blob) {
+        rows.delete([draft.id, name])
+        emptied.push(key)
+        continue
+      }
+      const last = seen.get(blob)
+      if (last?.key === key && last.generation === generations.get(key)) continue
+      rows.put({ draftId: draft.id, name, blob } satisfies MediaRow)
+      written.push([key, blob])
+    }
+    await finished(transaction)
+    // Counted once the writes are safe, so a failed put leaves nothing marked as written.
+    for (const key of emptied) if (generations.has(key)) bump(key)
+    for (const [key, blob] of written) seen.set(blob, { key, generation: bump(key) })
+  }
+
   let database: Promise<IDBDatabase> | null = null
   const db = () => {
-    database ??= openDatabase(factory, databaseName).then(async (opened) => {
+    if (database) return database
+    const opening = openDatabase(factory, databaseName, DRAFT_DATABASE_VERSION).then(async (opened) => {
+      // Another page's upgrade waits until every connection closes; the next call here opens again.
+      opened.onversionchange = () => {
+        opened.close()
+        if (database === opening) database = null
+      }
       if (databaseName === DRAFT_DATABASE) {
         // Losing an old draft is worse than keeping a copy, so a failed move only waits for the next open.
-        await moveLegacyDrafts(factory, opened).catch(() => {})
+        await moveLegacyDrafts(factory, opened, putDraft).catch(() => {})
       }
       return opened
     })
-    return database
+    opening.catch(() => {
+      if (database === opening) database = null
+    })
+    database = opening
+    return opening
   }
 
   return {
     async put(draft) {
-      await run(await db(), "readwrite", (store) => store.put(draft))
+      await putDraft(await db(), draft)
     },
     async get(id) {
-      return ((await run(await db(), "readonly", (store) => store.get(id))) as ReportDraft | undefined) ?? null
+      const transaction = (await db()).transaction([DRAFTS, MEDIA], "readonly")
+      const record = transaction.objectStore(DRAFTS).get(id)
+      const rows = transaction.objectStore(MEDIA).getAll(rowsOf(id))
+      await finished(transaction)
+      const stored = record.result as StoredDraft | undefined
+      return stored ? hand(stored, rows.result as MediaRow[]) : null
     },
     async list() {
-      const drafts = (await run(await db(), "readonly", (store) => store.getAll())) as ReportDraft[]
+      const transaction = (await db()).transaction([DRAFTS, MEDIA], "readonly")
+      const records = transaction.objectStore(DRAFTS).getAll()
+      const rows = transaction.objectStore(MEDIA).getAll()
+      await finished(transaction)
+      const byDraft = new Map<string, MediaRow[]>()
+      for (const row of rows.result as MediaRow[]) {
+        const group = byDraft.get(row.draftId)
+        if (group) group.push(row)
+        else byDraft.set(row.draftId, [row])
+      }
+      const drafts: ReportDraft[] = []
+      for (const record of records.result as StoredDraft[]) {
+        const draft = hand(record, byDraft.get(record.id) ?? [])
+        if (draft) drafts.push(draft)
+      }
       return drafts.sort((a, b) => b.createdAt - a.createdAt)
     },
     async delete(id) {
-      await run(await db(), "readwrite", (store) => store.delete(id))
+      const transaction = (await db()).transaction([DRAFTS, MEDIA, CHUNKS], "readwrite")
+      transaction.objectStore(DRAFTS).delete(id)
+      transaction.objectStore(MEDIA).delete(rowsOf(id))
+      transaction.objectStore(CHUNKS).delete(rowsOf(id))
+      await finished(transaction)
+      for (const name of MEDIA_NAMES) generations.delete(keyOf(id, name))
     },
   }
 }
