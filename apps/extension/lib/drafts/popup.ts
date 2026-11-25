@@ -1,7 +1,7 @@
 import { ApiError } from "../server/api"
 import { type CaptureResult, capturable, UNCAPTURABLE } from "../capture/capture-flow"
 import { type CapturePrefs, effectiveSource, type RecordSource, type ScreenshotMode } from "../capture/capture-prefs"
-import { isInterrupted, NO_ROOM_ERROR } from "../recording/recover"
+import { isInterrupted, NO_ROOM_ERROR } from "../recording/interrupted"
 import type { RecordingStatus } from "../recording/recording-state"
 import type { ReportDraft } from "../shared/types"
 

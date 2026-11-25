@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { micMeterOn, PopupView, type PopupViewProps } from "../../entrypoints/popup/PopupView"
 import { DEFAULT_CAPTURE_PREFS } from "../../lib/capture/capture-prefs"
 import type { ReportDraft } from "../../lib/shared/types"
-import { NO_ROOM_ERROR } from "../../lib/recording/recover"
+import { NO_ROOM_ERROR } from "../../lib/recording/interrupted"
 
 const draft = (id: string, title: string) =>
   ({ id, status: "editing", captureType: "screenshot", page: { url: `https://app.test/${id}`, title } }) as ReportDraft

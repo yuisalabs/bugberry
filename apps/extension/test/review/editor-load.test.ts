@@ -4,7 +4,7 @@ import { type EditorDeps, loadDestination, loadEditor } from "../../lib/review/e
 import { blurRegion } from "../../lib/annotate/render"
 import { encodeReplayMedia } from "@bugberry/shared"
 import type { ReplayDraft, ReportDraft } from "../../lib/shared/types"
-import { NO_ROOM_ERROR } from "../../lib/recording/recover"
+import { NO_ROOM_ERROR } from "../../lib/recording/interrupted"
 
 const settings = { serverUrl: "https://bugberry.kantor.test" }
 const video: ReportDraft = {

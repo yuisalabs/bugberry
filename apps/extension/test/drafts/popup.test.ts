@@ -18,7 +18,7 @@ import {
   uncapturableNote,
 } from "../../lib/drafts/popup"
 import type { ReportDraft } from "../../lib/shared/types"
-import { NO_ROOM_ERROR } from "../../lib/recording/recover"
+import { NO_ROOM_ERROR } from "../../lib/recording/interrupted"
 
 const draft = (status: ReportDraft["status"]) => ({ id: "d1", status }) as ReportDraft
 const recordingThis = { recording: true as const, draftId: "d1", tabId: 1, startedAt: 0 }

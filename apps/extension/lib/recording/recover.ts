@@ -1,10 +1,9 @@
 import type { ChunkStore } from "../drafts/chunk-store"
 import type { DraftStore } from "../drafts/draft-store"
 import type { PauseSpan } from "../review/review-data"
-import type { ReportDraft } from "../shared/types"
 import { pickCustomFields } from "./custom-fields"
+import { NO_ROOM_ERROR } from "./interrupted"
 import { emptyPayload, recordedPayload, signedNotes } from "./recording-flow"
-import type { RecordingStatus } from "./recording-state"
 
 export interface RecoverDeps {
   store: DraftStore
@@ -13,8 +12,6 @@ export interface RecoverDeps {
   author(): Promise<string>
   now(): number
 }
-
-export const NO_ROOM_ERROR = "There wasn't enough disk space to finish this recording. Free some space, then open this draft again."
 
 /** Joins the draft's chunks into its video. "kept": it already had one. "none": nothing was saved. */
 export async function salvageVideo(
@@ -39,13 +36,6 @@ export async function salvageVideo(
   // The draft was deleted meanwhile: its chunks belong to nothing.
   await deps.chunks.clear(draftId)
   return "none"
-}
-
-/** Whether a draft is an interrupted recording: status `recording`, with chunks or a video, and no recording running for it. */
-export function isInterrupted(draft: ReportDraft, chunkCount: number, live: RecordingStatus): boolean {
-  if (draft.captureType !== "video" || draft.status !== "recording") return false
-  if (live.recording && live.draftId === draft.id) return false
-  return chunkCount > 0 || draft.video !== null
 }
 
 /** Recovers one interrupted draft whose pages are gone: video, payload from its flushed pages, status `editing`. */

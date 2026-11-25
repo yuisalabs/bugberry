@@ -3,7 +3,8 @@ import type { CaptureEvent } from "@bugberry/capture"
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
 import { type ChunkStore, createIndexedDbChunkStore } from "../../lib/drafts/chunk-store"
 import { createIndexedDbDraftStore, type DraftStore } from "../../lib/drafts/draft-store"
-import { isInterrupted, NO_ROOM_ERROR, type RecoverDeps, recoverInterrupted, salvageVideo } from "../../lib/recording/recover"
+import { isInterrupted, NO_ROOM_ERROR } from "../../lib/recording/interrupted"
+import { type RecoverDeps, recoverInterrupted, salvageVideo } from "../../lib/recording/recover"
 import type { ReportDraft, VideoDraft } from "../../lib/shared/types"
 
 // The store builds key ranges from the global, which only a browser has.

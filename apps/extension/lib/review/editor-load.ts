@@ -1,7 +1,7 @@
 import { decodeReplayMedia, type ReplayEvent, type ReplayFrame, replayFrames } from "@bugberry/shared"
 import type { Project, Workspace } from "../server/api"
 import { isSignedOut } from "../drafts/popup"
-import { NO_ROOM_ERROR } from "../recording/recover"
+import { NO_ROOM_ERROR } from "../recording/interrupted"
 import { signInUrl } from "../server/session"
 import { pickEditorWorkspace } from "./report-form"
 import type { Settings } from "../server/settings"

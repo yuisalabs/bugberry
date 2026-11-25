@@ -18,7 +18,7 @@ import {
   startVideoRecording,
   stopVideoRecording,
 } from "./recording-flow"
-import { isInterrupted, NO_ROOM_ERROR } from "./recover"
+import { isInterrupted, NO_ROOM_ERROR } from "./interrupted"
 import { type BarStatus, hasLogs, type PopupRecordingStatus, pausesUntil, type RecordingState, type RecordingStatus } from "./recording-state"
 
 const ERRORS_READ_MS = 2000

@@ -5,7 +5,7 @@ import type { OffscreenMessage } from "../../lib/shared/messages"
 import { formatElapsed, type RecordingState, recordingStateFrom } from "../../lib/recording/recording-state"
 import { createRecordingController, type RecoveryDeps } from "../../lib/recording/recording-controller"
 import { onRecorderClosed } from "../../lib/recording/recorder-window"
-import { NO_ROOM_ERROR } from "../../lib/recording/recover"
+import { NO_ROOM_ERROR } from "../../lib/recording/interrupted"
 import {
   discardRecording,
   type RecordingFlowDeps,

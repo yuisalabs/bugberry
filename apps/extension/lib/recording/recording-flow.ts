@@ -7,7 +7,7 @@ import { pickCustomFields } from "./custom-fields"
 import { capPages, mergePages, type PageCaptureRecord } from "./page-merge"
 import { applyPauses, keptEvents, type PauseSpan, pauseMarks, videoTime } from "../review/review-data"
 import { MAX_RECORDING_MS, type RecordingEndReason } from "./recorder"
-import { NO_ROOM_ERROR } from "./recover"
+import { NO_ROOM_ERROR } from "./interrupted"
 import { logsFrom, pausesUntil, type RecordingState, type RecordingStateStore, type RecordingStatus } from "./recording-state"
 import type { VideoDraft } from "../shared/types"
 
