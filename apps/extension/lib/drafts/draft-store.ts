@@ -146,9 +146,19 @@ export function createIndexedDbDraftStore(factory: IDBFactory = indexedDB, datab
         emptied.push(key)
         continue
       }
+      const row = { draftId: draft.id, name, blob } satisfies MediaRow
       const last = seen.get(blob)
-      if (last?.key === key && last.generation === generations.get(key)) continue
-      rows.put({ draftId: draft.id, name, blob } satisfies MediaRow)
+      if (last?.key === key && last.generation === generations.get(key)) {
+        // Another page may have deleted the draft since; without its row the record would never be listed again.
+        const present = rows.getKey([draft.id, name])
+        present.onsuccess = () => {
+          if (present.result !== undefined) return
+          rows.put(row)
+          written.push([key, blob])
+        }
+        continue
+      }
+      rows.put(row)
       written.push([key, blob])
     }
     await finished(transaction)

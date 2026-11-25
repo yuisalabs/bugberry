@@ -209,6 +209,23 @@ describe("media in a store of its own", () => {
     expect(await loaded.video?.text()).toBe("newer")
   })
 
+  test("a draft read here and written back after another page deleted it comes back whole", async () => {
+    await store.put(draft("s", 1))
+    const here = createIndexedDbDraftStore(factory)
+    const there = createIndexedDbDraftStore(factory)
+    const copy = (await here.get("s")) as ScreenshotDraft
+    await there.delete("s")
+    await here.put({ ...copy, status: "failed" })
+    const listed = await createIndexedDbDraftStore(factory).list()
+    expect(listed.map((item) => item.id)).toEqual(["s"])
+    expect(listed[0]?.status).toBe("failed")
+    expect(await (listed[0] as ScreenshotDraft).screenshot.text()).toBe("png-bytes")
+    // The row it wrote is now its own: a second field change writes no media.
+    const writes = countMediaWrites(factory)
+    await here.put({ ...copy, status: "editing" })
+    expect(writes.count()).toBe(0)
+  })
+
   test("delete removes the draft, its media and its chunks", async () => {
     await store.put(videoDraft("v", 1))
     await store.put(videoDraft("kept", 2))
