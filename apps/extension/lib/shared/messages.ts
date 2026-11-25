@@ -344,7 +344,7 @@ export function isPopupRecordingRequest(message: unknown): message is PopupRecor
   return typeOf(message) === "bugberry:popup-recording" && POPUP_ACTIONS.includes(field(message, "action") as string)
 }
 
-/** The popup → background: finish the drafts of recordings that were cut off; answered `{ recovered: string[] }`. */
+/** The popup or the review → background: finish the drafts of recordings that were cut off; answered `{ recovered: string[] }`. */
 export interface RecoverRecordingsRequest {
   type: "bugberry:recover-recordings"
 }

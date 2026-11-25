@@ -191,8 +191,9 @@ export function createMessageListener(deps: MessageListenerDeps): MessageListene
     if (isPopupRecordingRequest(message)) {
       return fromPopup(sender, browser.runtime.id, extensionOrigin) ? reply(popupAction(message.action)) : undefined
     }
+    // The popup's list and the review opening a draft both ask.
     if (isRecoverRecordingsRequest(message)) {
-      return fromPopup(sender, browser.runtime.id, extensionOrigin) ? reply(recordings.recoverInterrupted()) : undefined
+      return fromExtensionPage(sender, browser.runtime.id, extensionOrigin) ? reply(recordings.recoverInterrupted()) : undefined
     }
     if (replay && isReplayRequest(message)) {
       if (!fromPopup(sender, browser.runtime.id, extensionOrigin)) return undefined
