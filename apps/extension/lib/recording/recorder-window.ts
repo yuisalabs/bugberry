@@ -1,9 +1,7 @@
-import type { CaptureResult } from "../capture/capture-flow"
 import type { OffscreenMessage } from "../shared/messages"
 import type { RecordingStatus } from "./recording-state"
 
 export const RECORDER_PAGE = "/recorder.html"
-export const RECORDER_CLOSED = "Recording lost: the BugBerry recorder window was closed."
 
 /** The browser calls behind Firefox's recorder window, injected so the host can be tested. */
 export interface WindowRecorderDeps {
@@ -103,14 +101,12 @@ export function createWindowRecorderHost(deps: WindowRecorderDeps) {
   }
 }
 
-/** The reporter closed the recorder window: the take is gone, and the recorded tab says so. */
+/** The reporter closed the recorder window mid-recording: the take stops, its video joined from the chunks it saved. */
 export async function onRecorderClosed(deps: {
   status(): Promise<RecordingStatus>
-  discard(): Promise<unknown>
-  flag(tabId: number, result: CaptureResult): Promise<unknown>
+  stop(reason: "interrupted"): Promise<unknown>
 }): Promise<void> {
   const status = await deps.status()
   if (!status.recording) return
-  await deps.discard()
-  await deps.flag(status.tabId, { ok: false, error: RECORDER_CLOSED })
+  await deps.stop("interrupted")
 }

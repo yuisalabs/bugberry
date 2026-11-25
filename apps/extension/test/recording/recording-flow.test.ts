@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, mock, test } from "bun:test"
 import type { DraftStore } from "../../lib/drafts/draft-store"
 import type { OffscreenMessage } from "../../lib/shared/messages"
 import { formatElapsed, type RecordingState, recordingStateFrom } from "../../lib/recording/recording-state"
-import { createRecordingController } from "../../lib/recording/recording-controller"
+import { createRecordingController, type RecoveryDeps } from "../../lib/recording/recording-controller"
+import { onRecorderClosed } from "../../lib/recording/recorder-window"
+import { NO_ROOM_ERROR } from "../../lib/recording/recover"
 import {
   discardRecording,
   type RecordingFlowDeps,
@@ -68,7 +70,7 @@ let opened: string[]
 let offscreenOpen: boolean
 let clock: number
 let offscreenReply: (message: OffscreenMessage) => unknown
-let deps: RecordingFlowDeps
+let deps: RecordingFlowDeps & RecoveryDeps
 let micTurnedOff: number
 let countdownResult: "done" | "cancel" | "unavailable"
 let countdowns: number
@@ -147,6 +149,10 @@ beforeEach(() => {
     micUnavailable: async () => {
       micTurnedOff += 1
     },
+    salvage: async () => "none",
+    chunkCount: async () => 0,
+    recover: async () => "nothing",
+    recorderBuild: false,
   }
 })
 
@@ -582,6 +588,83 @@ describe("stopVideoRecording", () => {
     expect(badges.at(-1)).toBe(false)
     expect(state.peek()).toBeNull()
     expect(opened).toEqual([])
+  })
+})
+
+describe("a recorder that died before Stop", () => {
+  const recorderGone = () => {
+    deps.sendToOffscreen = async () => {
+      throw new Error("Could not establish connection. Receiving end does not exist.")
+    }
+  }
+
+  test("a recorder that does not answer Stop is recovered from its chunks", async () => {
+    await startVideoRecording(tab, TAB_OPTIONS, deps)
+    recorderGone()
+    deps.salvage = async (draftId) => {
+      const draft = store.drafts.get(draftId)
+      if (draft?.captureType === "video") await store.put({ ...draft, video: new Blob(["joined"]), durationMs: 3000 })
+      return "saved"
+    }
+    clock = 6000
+    expect(await stopVideoRecording(deps, "source-ended")).toEqual({ ok: true, draftId: "video-1" })
+    const draft = store.drafts.get("video-1")
+    expect(draft).toMatchObject({ status: "editing", endReason: "interrupted", durationMs: 3000, error: null })
+    expect(draft?.captureType === "video" ? await draft.video?.text() : null).toBe("joined")
+    expect(draft?.debuggerPayload?.events).toHaveLength(1)
+    expect(draft?.debuggerPayload?.incomplete).not.toContain("interrupted")
+    expect(opened).toEqual(["video-1"])
+  })
+
+  test("…and one with nothing saved fails as today", async () => {
+    await startVideoRecording(tab, TAB_OPTIONS, deps)
+    recorderGone()
+    deps.salvage = async () => "none"
+    expect(await stopVideoRecording(deps)).toMatchObject({ ok: false })
+    expect(store.drafts.get("video-1")).toMatchObject({
+      status: "failed",
+      error: "Couldn't save the recording: Could not establish connection. Receiving end does not exist.",
+    })
+    expect(opened).toEqual([])
+  })
+
+  test("…and one with no room stays an interrupted recording with its pages", async () => {
+    deps.readPageCapture = async () => ({ status: "ok", documentId: "doc-7", events: [{ kind: "action", t: 2000, type: "click" }], incomplete: [] })
+    const controller = createRecordingController(deps)
+    await controller.start(tab, TAB_OPTIONS)
+    await controller.addNote("Spins forever")
+    clock = 5000
+    await controller.pause()
+    recorderGone()
+    deps.salvage = async (draftId) => {
+      const draft = store.drafts.get(draftId)
+      if (draft) await store.put({ ...draft, error: NO_ROOM_ERROR })
+      return "no-room"
+    }
+    expect(await controller.stop()).toEqual({ ok: false, error: NO_ROOM_ERROR })
+    expect(store.drafts.get("video-1")).toMatchObject({
+      status: "recording",
+      error: NO_ROOM_ERROR,
+      pages: [{ documentId: "doc-7", tabId: 7, events: [{ t: 2000 }] }],
+      liveNotes: [{ n: 1, text: "Spins forever" }],
+      livePausedAt: 5000,
+    })
+    expect(opened).toEqual([])
+    expect(state.peek()).toBeNull()
+    expect(offscreenOpen).toBe(false)
+    expect(badges.at(-1)).toBe(false)
+  })
+
+  test("…and one whose chunks could not be read stays an interrupted recording too", async () => {
+    await startVideoRecording(tab, TAB_OPTIONS, deps)
+    recorderGone()
+    deps.salvage = async () => {
+      throw new Error("The transaction was aborted")
+    }
+    expect(await stopVideoRecording(deps)).toEqual({ ok: false, error: "The transaction was aborted" })
+    expect(store.drafts.get("video-1")).toMatchObject({ status: "recording", error: null })
+    expect(opened).toEqual([])
+    expect(state.peek()).toBeNull()
   })
 })
 
@@ -1109,5 +1192,108 @@ describe("the pauses on the draft", () => {
     expect(draft()).toMatchObject({ debuggerPayload: { incomplete: ["not-web-page"] } })
     expect(draft()).not.toHaveProperty("livePauses")
     expect(draft()).not.toHaveProperty("livePausedAt")
+  })
+})
+
+describe("recovering interrupted recordings", () => {
+  /** A recording the browser lost mid-take: its draft still says `recording`, and nothing records it now. */
+  const interrupted = async (id: string) => {
+    deps.newId = () => id
+    await startVideoRecording(tab, TAB_OPTIONS, deps)
+    await state.clear()
+  }
+  const recoverTo = (status: "editing") =>
+    mock(async (draftId: string) => {
+      const draft = store.drafts.get(draftId)
+      if (draft) await store.put({ ...draft, status })
+      return "recovered" as const
+    })
+
+  test("recovery waits for a start that is under way and then leaves its draft alone", async () => {
+    const counting = deferred<"done">()
+    deps.countdown = () => counting.promise
+    deps.chunkCount = async () => 0
+    const recover = mock(async () => "recovered" as const)
+    deps.recover = recover
+    const order: string[] = []
+    const controller = createRecordingController(deps)
+    const started = controller.start(tab, { ...TAB_OPTIONS, countdown: true }).then((result) => {
+      order.push("start")
+      return result
+    })
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
+    expect(store.drafts.get("video-1")?.status).toBe("recording")
+    const recovery = controller.recoverInterrupted().then((result) => {
+      order.push("recovery")
+      return result
+    })
+    counting.resolve("done")
+    expect(await started).toMatchObject({ ok: true })
+    expect(await recovery).toEqual({ recovered: [] })
+    expect(order).toEqual(["start", "recovery"])
+    expect(recover).not.toHaveBeenCalled()
+    expect(store.drafts.get("video-1")?.status).toBe("recording")
+  })
+
+  test("two recoveries at once recover a draft once", async () => {
+    await interrupted("old-1")
+    deps.chunkCount = async () => 2
+    const recover = recoverTo("editing")
+    deps.recover = recover
+    const controller = createRecordingController(deps)
+    const first = controller.recoverInterrupted()
+    const second = controller.recoverInterrupted()
+    expect(await first).toEqual({ recovered: ["old-1"] })
+    expect(await second).toEqual({ recovered: [] })
+    expect(recover).toHaveBeenCalledTimes(1)
+  })
+
+  test("one draft that can't be recovered doesn't stop the others", async () => {
+    await interrupted("old-1")
+    await interrupted("old-2")
+    deps.chunkCount = async () => 1
+    const recovered = recoverTo("editing")
+    deps.recover = async (draftId) => {
+      if (draftId === "old-1") throw new Error("The transaction was aborted")
+      return recovered(draftId)
+    }
+    expect(await createRecordingController(deps).recoverInterrupted()).toEqual({ recovered: ["old-2"] })
+  })
+
+  test("a draft out of room is not counted as recovered", async () => {
+    await interrupted("old-1")
+    deps.chunkCount = async () => 1
+    deps.recover = async () => "no-room"
+    expect(await createRecordingController(deps).recoverInterrupted()).toEqual({ recovered: [] })
+  })
+
+  test("the recorder's build deletes an interrupted draft instead", async () => {
+    await interrupted("old-1")
+    deps.chunkCount = async () => 3
+    deps.recorderBuild = true
+    const recover = mock(async () => "recovered" as const)
+    deps.recover = recover
+    expect(await createRecordingController(deps).recoverInterrupted()).toEqual({ recovered: [] })
+    expect(store.drafts.has("old-1")).toBe(false)
+    expect(recover).not.toHaveBeenCalled()
+  })
+
+  test("the recorder window closed during the countdown leaves nothing behind, as before", async () => {
+    const counting = deferred<"done">()
+    deps.countdown = () => counting.promise
+    const controller = createRecordingController(deps)
+    const started = controller.start(tab, { ...TAB_OPTIONS, countdown: true })
+    for (let i = 0; i < 20; i += 1) await Promise.resolve()
+    deps.sendToOffscreen = async () => {
+      throw new Error("Could not establish connection. Receiving end does not exist.")
+    }
+    const stop = mock((reason: "interrupted") => controller.stop(reason))
+    const closed = onRecorderClosed({ status: () => controller.status(), stop })
+    counting.resolve("done")
+    expect(await started).toMatchObject({ ok: false })
+    await closed
+    expect(stop).not.toHaveBeenCalled()
+    expect(store.drafts.size).toBe(0)
+    expect(state.peek()).toBeNull()
   })
 })

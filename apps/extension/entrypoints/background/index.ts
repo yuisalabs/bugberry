@@ -11,7 +11,7 @@ import { BUILD_SERVER_ORIGIN, browserSettingsStorage, capturePrefsStorage, lastS
 import { type ActiveTab, type CaptureFlowDeps, type CaptureResult, startScreenshotReport } from "../../lib/capture/capture-flow"
 import { createIndexedDbDraftStore } from "../../lib/drafts/draft-store"
 import type { BarRequest, PageUiMessage, PopupRecordingAction, RecordOptions } from "../../lib/shared/messages"
-import { createRecordingController } from "../../lib/recording/recording-controller"
+import { createRecordingController, type RecoveryDeps } from "../../lib/recording/recording-controller"
 import type { RecordingFlowDeps } from "../../lib/recording/recording-flow"
 import { createWindowRecorderHost, onRecorderClosed } from "../../lib/recording/recorder-window"
 import { openSessionToContentScripts } from "../../lib/server/session-access"
@@ -35,6 +35,7 @@ import { createMessageListener, RECORDER_BUILD } from "./on-message"
 import { startOutbox } from "./outbox"
 import { deleteUnlessSending } from "../../lib/drafts/draft-lock"
 import { promptTickets } from "./prompt-tickets"
+import { recordingRecovery } from "./recovery"
 import { readPageCapture, readPageEnvironment, reinjectCaptureScripts, toActiveTab } from "./tabs"
 
 /** Casts keep these valid before WXT has generated the path types for the pages. */
@@ -169,7 +170,7 @@ export default defineBackground(() => {
       }
     : {}
 
-  const recordingDeps: RecordingFlowDeps = {
+  const recordingDeps: RecordingFlowDeps & RecoveryDeps = {
     getStreamId: (tabId) => browser.tabCapture.getMediaStreamId({ targetTabId: tabId }),
     ensureOffscreen: async () => {
       const contexts = await browser.runtime.getContexts({
@@ -220,6 +221,7 @@ export default defineBackground(() => {
     openReview,
     author,
     micUnavailable: async () => void (await capturePrefsStorage.set({ mic: false })),
+    ...recordingRecovery(store, author),
     state: browserRecordingState,
     store,
     userAgent: navigator.userAgent,
@@ -242,6 +244,8 @@ export default defineBackground(() => {
   }
 
   const recordings = createRecordingController(recordingDeps)
+  // A recording cut off by a browser restart or an extension reload is finished from its saved chunks.
+  void recordings.recoverInterrupted().catch(() => {})
 
   /**
    * Where a recording stops by itself: before the server's upload limit, and at the longest recording the
@@ -421,11 +425,11 @@ export default defineBackground(() => {
   }
 
   // Firefox: the reporter closed the recorder window. Before a source was picked the open is cancelled (the
-  // host answers it); mid-recording the take is gone, and the recorded tab says so.
+  // host answers it); mid-recording the take stops with what its chunks saved.
   if (windowHost) {
     browser.windows.onRemoved.addListener(async (windowId) => {
       if (!(await windowHost.windowRemoved(windowId))) return
-      await onRecorderClosed({ status: () => recordings.status(), discard: () => recordings.discard(), flag: flagFailure })
+      await onRecorderClosed({ status: () => recordings.status(), stop: (reason) => stopRecording(reason) })
     })
   }
 

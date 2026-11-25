@@ -7,6 +7,7 @@ import { pickCustomFields } from "./custom-fields"
 import { capPages, mergePages, type PageCaptureRecord } from "./page-merge"
 import { applyPauses, keptEvents, type PauseSpan, pauseMarks, videoTime } from "../review/review-data"
 import { MAX_RECORDING_MS, type RecordingEndReason } from "./recorder"
+import { NO_ROOM_ERROR } from "./recover"
 import { logsFrom, pausesUntil, type RecordingState, type RecordingStateStore, type RecordingStatus } from "./recording-state"
 import type { VideoDraft } from "../shared/types"
 
@@ -41,6 +42,8 @@ export interface RecordingFlowDeps {
   focusTab?(tab: ActiveTab): Promise<void>
   /** The microphone was asked for but couldn't be opened: the recording runs without it, so "Mic on" would be wrong. */
   micUnavailable(): Promise<void>
+  /** Joins the chunks saved so far into the draft's video, for a recorder that died before it could; see `salvageVideo`. */
+  salvage(draftId: string): Promise<"saved" | "kept" | "none" | "no-room">
   state: RecordingStateStore
   store: DraftStore
   pageReadTimeoutMs?: number
@@ -350,7 +353,8 @@ export function recordedPayload(input: {
 
 /**
  * `reason`: why the recording ended by itself; absent when the reporter stopped it. `review: false` leaves the
- * review closed, for the agent recorder, which reads the draft itself.
+ * review closed, for the agent recorder, which reads the draft itself. A recorder that died before saving the
+ * video has it joined from its saved chunks, and the draft ends "interrupted".
  */
 export async function stopVideoRecording(
   deps: RecordingFlowDeps,
@@ -361,7 +365,7 @@ export async function stopVideoRecording(
   const state = await deps.state.get()
   if (!state) return { ok: false, error: "No recording is running" }
   // The review says why a recording ended before the reporter stopped it.
-  const stoppedBy = {
+  let stoppedBy: { stoppedAtLimitMs?: number; endReason?: RecordingEndReason } = {
     ...(reason === "max-duration" ? { stoppedAtLimitMs: state.maxMs ?? MAX_RECORDING_MS } : {}),
     // The agent recorder tells the agent why: a size limit or a closed tab cut the recording short too.
     ...(reason ? { endReason: reason } : {}),
@@ -375,8 +379,20 @@ export async function stopVideoRecording(
 
   const reply = await ask(deps, { type: "bugberry:offscreen-stop" })
   await deps.closeOffscreen()
-  const draft = await deps.store.get(state.draftId)
+  let draft = await deps.store.get(state.draftId)
   if (!reply.ok || draft?.captureType !== "video" || !draft.video) {
+    let salvaged: Awaited<ReturnType<RecordingFlowDeps["salvage"]>>
+    try {
+      salvaged = await deps.salvage(state.draftId)
+    } catch (error) {
+      return keepInterrupted(state, end, messageOf(error), deps)
+    }
+    if (salvaged === "no-room") return keepInterrupted(state, end, NO_ROOM_ERROR, deps)
+    // Salvage writes the video itself; the copy read before it has none, and putting that back would delete it.
+    draft = await deps.store.get(state.draftId)
+    if (salvaged !== "none") stoppedBy = { endReason: "interrupted" }
+  }
+  if (draft?.captureType !== "video" || !draft.video) {
     const error = `Couldn't save the recording: ${reply.ok ? "video not found" : reply.error}`
     if (draft) await deps.store.put({ ...draft, status: "failed", error })
     return { ok: false, error }
@@ -426,6 +442,23 @@ export async function stopVideoRecording(
   )
 }
 
+/**
+ * The video couldn't be joined (no room, or a storage error), so the draft stays an interrupted recording for a
+ * later recovery, with the pages open now stored on it as that recovery won't be able to read them.
+ */
+async function keepInterrupted(state: RecordingState, end: number, error: string, deps: RecordingFlowDeps): Promise<CaptureResult> {
+  const keep = { since: state.startedAt, pauses: pausesUntil(state, end) }
+  const logTabs = [...(state.logs ? [state.tabId] : []), ...state.tabs]
+  const open = (await Promise.all(logTabs.map((tabId) => openPage(tabId, keep, deps)))).filter((page) => page !== null)
+  const draft = await deps.store.get(state.draftId)
+  if (draft?.captureType === "video" && open.length > 0) {
+    const pages = (draft.pages ?? []).filter((stored) => !open.some((page) => page.documentId === stored.documentId))
+    // Out of room this write may fail too; the draft is still recoverable from the pages it already has.
+    await deps.store.put({ ...draft, pages: capPages([...pages, ...open.map((page) => ({ ...page, at: end }))]) }).catch(() => {})
+  }
+  return { ok: false, error }
+}
+
 export function emptyPayload(recordingStartedAt: number, capturedAt: number): DebuggerPayload {
   return { version: DEBUGGER_PAYLOAD_VERSION, capturedAt, recordingStartedAt, events: [], incomplete: [] }
 }
@@ -445,5 +478,6 @@ async function openPage(
   ])
   clearTimeout(timer)
   const page = sanitizePageCapture(raw)
-  return page?.status === "ok" && page.documentId ? { documentId: page.documentId, tabId, events: page.events, incomplete: page.incomplete } : null
+  if (page?.status !== "ok" || !page.documentId) return null
+  return { documentId: page.documentId, tabId, events: page.events, incomplete: page.incomplete, metadata: page.metadata, ...(page.url ? { url: page.url } : {}) }
 }

@@ -34,6 +34,7 @@ import {
   isRecordingEndedNotice,
   isRecordStartRequest,
   isRecordStatusRequest,
+  isRecoverRecordingsRequest,
   isReviewAgainRequest,
   isReplayDegradedNotice,
   isReplayFrameRequest,
@@ -189,6 +190,9 @@ export function createMessageListener(deps: MessageListenerDeps): MessageListene
     }
     if (isPopupRecordingRequest(message)) {
       return fromPopup(sender, browser.runtime.id, extensionOrigin) ? reply(popupAction(message.action)) : undefined
+    }
+    if (isRecoverRecordingsRequest(message)) {
+      return fromPopup(sender, browser.runtime.id, extensionOrigin) ? reply(recordings.recoverInterrupted()) : undefined
     }
     if (replay && isReplayRequest(message)) {
       if (!fromPopup(sender, browser.runtime.id, extensionOrigin)) return undefined
