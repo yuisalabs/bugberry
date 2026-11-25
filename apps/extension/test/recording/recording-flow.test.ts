@@ -648,6 +648,7 @@ describe("a recorder that died before Stop", () => {
       pages: [{ documentId: "doc-7", tabId: 7, events: [{ t: 2000 }] }],
       liveNotes: [{ n: 1, text: "Spins forever" }],
       livePausedAt: 5000,
+      livePagesRead: true,
     })
     expect(opened).toEqual([])
     expect(state.peek()).toBeNull()
@@ -1165,8 +1166,9 @@ describe("the pauses on the draft", () => {
     clock = 4000
     await controller.resume()
     await controller.pause()
+    store.drafts.set("video-1", { ...store.drafts.get("video-1"), livePagesRead: true } as ReportDraft)
     await controller.restart()
-    expect(draft()).toMatchObject({ pages: [], liveNotes: [], livePauses: [], livePausedAt: null })
+    expect(draft()).toMatchObject({ pages: [], liveNotes: [], livePauses: [], livePausedAt: null, livePagesRead: false })
   })
 
   test("a stopped recording's draft has neither", async () => {

@@ -297,7 +297,7 @@ export async function restartRecording(deps: RecordingFlowDeps): Promise<Capture
   await deps.showRecordingUi(state.tabId, false)
   await deps.showRecordingUi(state.tabId, true)
   const draft = await deps.store.get(state.draftId)
-  if (draft?.captureType === "video") await deps.store.put({ ...draft, pages: [], liveNotes: [], livePauses: [], livePausedAt: null })
+  if (draft?.captureType === "video") await deps.store.put({ ...draft, pages: [], liveNotes: [], livePauses: [], livePausedAt: null, livePagesRead: false })
   await deps.state.set({ ...state, restarting: true })
   if (state.countdown && (await deps.countdown(state.tabId)) === "cancel") return discardRecording(deps)
   const begun = await ask(deps, { type: "bugberry:offscreen-begin" })
@@ -403,7 +403,7 @@ export async function stopVideoRecording(
   const logTabs = [...(state.logs ? [state.tabId] : []), ...state.tabs]
   const stored = draft.pages ?? []
   const take = { startedAt: state.startedAt, pauses, stored, notes }
-  const { pages: _flushed, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = draft
+  const { pages: _flushed, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, livePagesRead: _read, ...rest } = draft
   const save = async (debuggerPayload: DebuggerPayload): Promise<CaptureResult> => {
     await deps.store.put({ ...rest, debuggerPayload, recordingStartedAt: state.startedAt, ...stoppedBy, status: "editing", error: null })
     await openReview(state.draftId, state.tabId)
@@ -454,7 +454,7 @@ async function keepInterrupted(state: RecordingState, end: number, error: string
   if (draft?.captureType === "video" && open.length > 0) {
     const pages = (draft.pages ?? []).filter((stored) => !open.some((page) => page.documentId === stored.documentId))
     // Out of room this write may fail too; the draft is still recoverable from the pages it already has.
-    await deps.store.put({ ...draft, pages: capPages([...pages, ...open.map((page) => ({ ...page, at: end }))]) }).catch(() => {})
+    await deps.store.put({ ...draft, pages: capPages([...pages, ...open.map((page) => ({ ...page, at: end }))]), livePagesRead: true }).catch(() => {})
   }
   return { ok: false, error }
 }

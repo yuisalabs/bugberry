@@ -115,6 +115,8 @@ export interface VideoDraft extends DraftBase {
   livePauses?: PauseSpan[]
   /** While recording: when the running pause began; null or absent while recording runs. */
   livePausedAt?: number | null
+  /** Set when Stop read the open pages into `pages` but couldn't join the video: their logs aren't missing. */
+  livePagesRead?: boolean
   /** The part the reporter keeps (video time); absent or null sends the whole video. */
   trim?: TrimRange | null
   /** The video re-encoded to `range`, so a retried send uploads the same bytes. */

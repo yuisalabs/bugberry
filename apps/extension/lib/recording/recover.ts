@@ -79,11 +79,11 @@ export async function recoverInterrupted(draftId: string, deps: RecoverDeps): Pr
     stored,
     current: [],
     base: emptyPayload(startedAt, deps.now()),
-    extraIncomplete: ["interrupted"],
+    extraIncomplete: current.livePagesRead ? [] : ["interrupted"],
     notes: await signedNotes(current.liveNotes ?? [], () => deps.author()),
     customFields: pickCustomFields(null, recordedPages, deps.now()) ?? null,
   })
-  const { pages: _pages, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, ...rest } = current
+  const { pages: _pages, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, livePagesRead: _read, ...rest } = current
   await deps.store.put({ ...rest, debuggerPayload, recordingStartedAt: startedAt, endReason: "interrupted", status: "editing", error: null })
   return "recovered"
 }

@@ -245,6 +245,18 @@ describe("recoverInterrupted", () => {
     expect("livePausedAt" in draft).toBe(false)
   })
 
+  test("a draft whose open pages were read at Stop has no logs missing, so it isn't marked", async () => {
+    await drafts.put(recording({ pages: [{ documentId: "p1", tabId: 7, events: [log(2000)], incomplete: [] }], livePagesRead: true }))
+    await saveChunks([{ activeMs: 2000, at: 3000 }])
+
+    expect(await recoverInterrupted("d", deps())).toBe("recovered")
+
+    const draft = await recovered()
+    expect(draft.endReason).toBe("interrupted")
+    expect(draft.debuggerPayload?.incomplete).toEqual([])
+    expect("livePagesRead" in draft).toBe(false)
+  })
+
   test("notes pinned while recording are kept with their author", async () => {
     await drafts.put(recording({ liveNotes: [{ n: 1, atMs: 500, text: "the button" }] }))
     await saveChunks([{ activeMs: 2000, at: 3000 }])
