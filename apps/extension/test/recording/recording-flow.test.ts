@@ -682,13 +682,19 @@ describe("a recorder that died before Stop", () => {
   })
 
   test("…and one whose chunks could not be read stays an interrupted recording too", async () => {
+    deps.readPageCapture = async () => ({ status: "ok", documentId: "doc-7", events: [{ kind: "action", t: 2000, type: "click" }], incomplete: [] })
     await startVideoRecording(tab, TAB_OPTIONS, deps)
     recorderGone()
     deps.salvage = async () => {
       throw new Error("The transaction was aborted")
     }
     expect(await stopVideoRecording(deps)).toEqual({ ok: false, error: "The transaction was aborted" })
-    expect(store.drafts.get("video-1")).toMatchObject({ status: "recording", error: null })
+    expect(store.drafts.get("video-1")).toMatchObject({
+      status: "recording",
+      error: null,
+      pages: [{ documentId: "doc-7", tabId: 7, events: [{ t: 2000 }] }],
+      livePagesRead: true,
+    })
     expect(opened).toEqual([])
     expect(state.peek()).toBeNull()
   })
@@ -1258,7 +1264,8 @@ describe("recovering interrupted recordings", () => {
   test("recovery waits for a start that is under way and then leaves its draft alone", async () => {
     const counting = deferred<"done">()
     deps.countdown = () => counting.promise
-    deps.chunkCount = async () => 0
+    // Chunks already saved: only the live status, not the lack of chunks, keeps the draft from recovery.
+    deps.chunkCount = async () => 2
     const recover = mock(async () => "recovered" as const)
     deps.recover = recover
     const order: string[] = []

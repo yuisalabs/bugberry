@@ -126,6 +126,21 @@ describe("draftLister", () => {
     expect(sent()).toBe(1)
     expect(shown).toEqual([["d1:recording"]])
   })
+
+  test("when the list after the answer can't be read, the first list stays", async () => {
+    let listed = 0
+    const shown: string[][] = []
+    const list = draftLister({
+      list: async () => {
+        if (listed++ > 0) throw new Error("The database connection is closing")
+        return [recording("d1")]
+      },
+      chunkCount: async () => 1,
+      recover: async () => ({ recovered: ["d1"] }),
+    })
+    await list(Promise.resolve(IDLE), (drafts) => shown.push(drafts.map((d) => `${d.id}:${d.status}`)))
+    expect(shown).toEqual([["d1:recording"]])
+  })
 })
 
 describe("queued drafts", () => {

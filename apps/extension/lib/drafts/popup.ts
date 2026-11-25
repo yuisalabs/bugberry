@@ -63,10 +63,10 @@ export function draftLister(deps: DraftListDeps) {
     asked = true
     try {
       await deps.recover()
+      show(await deps.list())
     } catch {
-      return
+      // Either failing leaves the first list on screen.
     }
-    show(await deps.list())
   }
 }
 
