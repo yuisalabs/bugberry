@@ -102,7 +102,7 @@ export function createRecordingController(deps: RecordingFlowDeps & RecoveryDeps
     addNote: (text) => enqueue(() => addRecordingNote(text, deps)),
     restart: () => enqueue(() => restartRecording(deps)),
     discard: () => enqueue(() => discardRecording(deps)),
-    // In the queue, so a start under way is running (and left alone) by the time the drafts are read.
+    // In the queue, so a start under way has finished and written its state by the time the drafts are read: its draft is the live one.
     recoverInterrupted: ({ retryNoRoom }) =>
       enqueue(async () => {
         const live = await recordingStatus(deps)
@@ -114,8 +114,9 @@ export function createRecordingController(deps: RecordingFlowDeps & RecoveryDeps
             if (!isInterrupted(draft, await deps.chunkCount(draft.id), live)) continue
             if (deps.recorderBuild) await deps.store.delete(draft.id)
             else if ((await deps.recover(draft.id)) === "recovered") recovered.push(draft.id)
-          } catch {
+          } catch (error) {
             // Left as it is for the next try; the other drafts go on.
+            console.warn(`Couldn't recover draft ${draft.id}`, error)
           }
         }
         return { recovered }

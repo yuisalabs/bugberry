@@ -1,5 +1,5 @@
 import { MAX_RECORDING_MS } from "../../lib/recording/recorder"
-import { beforeEach, describe, expect, mock, test } from "bun:test"
+import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
 import type { DraftStore } from "../../lib/drafts/draft-store"
 import type { OffscreenMessage } from "../../lib/shared/messages"
 import { formatElapsed, type RecordingState, recordingStateFrom } from "../../lib/recording/recording-state"
@@ -664,6 +664,23 @@ describe("a recorder that died before Stop", () => {
     expect(badges.at(-1)).toBe(false)
   })
 
+  test("…and one whose draft can't be read back is still reported as not saved", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      deps.readPageCapture = async () => ({ status: "ok", documentId: "doc-7", events: [], incomplete: [] })
+      await startVideoRecording(tab, TAB_OPTIONS, deps)
+      recorderGone()
+      deps.salvage = async () => "no-room"
+      const get = store.get
+      let reads = 0
+      deps.store = { ...store, get: async (id) => (++reads > 1 ? Promise.reject(new Error("The transaction was aborted")) : get(id)) }
+      expect(await stopVideoRecording(deps)).toEqual({ ok: false, error: NO_ROOM_ERROR })
+      expect(String(warn.mock.calls[0])).toContain("video-1")
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   test("…and one whose chunks could not be read stays an interrupted recording too", async () => {
     await startVideoRecording(tab, TAB_OPTIONS, deps)
     recorderGone()
@@ -1166,6 +1183,25 @@ describe("the pauses on the draft", () => {
     expect(store.drafts.size).toBe(0)
   })
 
+  test("a pause or resume whose draft write fails still takes effect", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const controller = createRecordingController(deps)
+      await controller.start(tab, TAB_OPTIONS)
+      deps.store = { ...store, put: () => Promise.reject(new Error("The transaction was aborted")) }
+      clock = 5000
+      await controller.pause()
+      expect(state.peek()?.pausedAt).toBe(5000)
+      clock = 8000
+      await controller.resume()
+      expect(state.peek()).toMatchObject({ pausedAt: null, pauses: [{ start: 5000, end: 8000 }] })
+      expect(warn).toHaveBeenCalledTimes(2)
+      expect(String(warn.mock.calls[0])).toContain("video-1")
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   test("a restart empties them", async () => {
     const controller = createRecordingController(deps)
     await controller.start(tab, TAB_OPTIONS)
@@ -1259,15 +1295,21 @@ describe("recovering interrupted recordings", () => {
   })
 
   test("one draft that can't be recovered doesn't stop the others", async () => {
-    await interrupted("old-1")
-    await interrupted("old-2")
-    deps.chunkCount = async () => 1
-    const recovered = recoverTo("editing")
-    deps.recover = async (draftId) => {
-      if (draftId === "old-1") throw new Error("The transaction was aborted")
-      return recovered(draftId)
+    const warn = spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      await interrupted("old-1")
+      await interrupted("old-2")
+      deps.chunkCount = async () => 1
+      const recovered = recoverTo("editing")
+      deps.recover = async (draftId) => {
+        if (draftId === "old-1") throw new Error("The transaction was aborted")
+        return recovered(draftId)
+      }
+      expect(await createRecordingController(deps).recoverInterrupted({ retryNoRoom: true })).toEqual({ recovered: ["old-2"] })
+      expect(String(warn.mock.calls[0])).toContain("old-1")
+    } finally {
+      warn.mockRestore()
     }
-    expect(await createRecordingController(deps).recoverInterrupted({ retryNoRoom: true })).toEqual({ recovered: ["old-2"] })
   })
 
   test("a draft out of room is not counted as recovered", async () => {

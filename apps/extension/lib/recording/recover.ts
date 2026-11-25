@@ -64,6 +64,7 @@ export async function recoverInterrupted(draftId: string, deps: RecoverDeps): Pr
   const finished = current.livePauses ?? []
   const pausedTime = finished.reduce((total, pause) => total + (pause.end - pause.start), 0)
   // The logs stop where the video does: at the last chunk written, or after a whole video's length and its pauses.
+  // The latter assumes the recorder's clock began at `recordingStartedAt`.
   const end = outcome === "saved" && lastChunk ? lastChunk.at : startedAt + (current.durationMs ?? 0) + pausedTime
   // A pause still running ends with the video, as one running at Stop ends at Stop.
   const running: PauseSpan[] = current.livePausedAt == null ? [] : [{ start: current.livePausedAt, end: Number.POSITIVE_INFINITY }]

@@ -107,7 +107,7 @@ export function createRecorderHandler(deps: RecorderHandlerDeps) {
           return { ok: false, error: error instanceof Error ? error.message : String(error) }
         } finally {
           stopping.stream.release()
-          // Released only once the video is saved, so no new recording can start in between.
+          // Released only once the stop has settled, so no new recording can start in between.
           opened = null
         }
       }

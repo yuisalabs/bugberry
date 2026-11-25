@@ -260,14 +260,21 @@ export async function resumeRecording(deps: RecordingFlowDeps): Promise<void> {
   await writePauses(state.draftId, { livePauses: pauses, livePausedAt: null }, deps)
 }
 
-/** A draft deleted meanwhile is left deleted. */
+/**
+ * A draft deleted meanwhile is left deleted. A failed write doesn't undo the pause: while the recording runs,
+ * the session state is what counts.
+ */
 async function writePauses(
   draftId: string,
   pauses: Required<Pick<VideoDraft, "livePauses" | "livePausedAt">>,
   deps: RecordingFlowDeps,
 ): Promise<void> {
-  const draft = await deps.store.get(draftId)
-  if (draft?.captureType === "video") await deps.store.put({ ...draft, ...pauses })
+  try {
+    const draft = await deps.store.get(draftId)
+    if (draft?.captureType === "video") await deps.store.put({ ...draft, ...pauses })
+  } catch (error) {
+    console.warn(`Couldn't write the pauses to draft ${draftId}`, error)
+  }
 }
 
 export async function setRecordingMic(on: boolean, deps: RecordingFlowDeps): Promise<void> {
@@ -451,11 +458,16 @@ async function keepInterrupted(state: RecordingState, end: number, error: string
   const keep = { since: state.startedAt, pauses: pausesUntil(state, end) }
   const logTabs = [...(state.logs ? [state.tabId] : []), ...state.tabs]
   const open = (await Promise.all(logTabs.map((tabId) => openPage(tabId, keep, deps)))).filter((page) => page !== null)
-  const draft = await deps.store.get(state.draftId)
-  if (draft?.captureType === "video" && open.length > 0) {
-    const pages = (draft.pages ?? []).filter((stored) => !open.some((page) => page.documentId === stored.documentId))
-    // Out of room this write may fail too; the draft is still recoverable from the pages it already has.
-    await deps.store.put({ ...draft, pages: capPages([...pages, ...open.map((page) => ({ ...page, at: end }))]), livePagesRead: true }).catch(() => {})
+  if (open.length === 0) return { ok: false, error }
+  // Out of room the read or the write may fail too; the draft is still recoverable from the pages it already has.
+  try {
+    const draft = await deps.store.get(state.draftId)
+    if (draft?.captureType === "video") {
+      const pages = (draft.pages ?? []).filter((stored) => !open.some((page) => page.documentId === stored.documentId))
+      await deps.store.put({ ...draft, pages: capPages([...pages, ...open.map((page) => ({ ...page, at: end }))]), livePagesRead: true })
+    }
+  } catch (failure) {
+    console.warn(`Couldn't store the open pages on draft ${state.draftId}`, failure)
   }
   return { ok: false, error }
 }
