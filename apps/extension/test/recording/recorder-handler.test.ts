@@ -90,7 +90,7 @@ function setup(stream: Partial<StreamDeps> = {}) {
       throw new Error("no microphone")
     }),
     playBack: () => () => {},
-    mixAudio: () => ({ track: new FakeTrack("audio") as unknown as MediaStreamTrack, close: () => {} }),
+    mixAudio: () => ({ track: new FakeTrack("audio") as unknown as MediaStreamTrack, setMic: () => {}, close: () => {} }),
     compose: (tracks) => fakeStream(...(tracks as unknown as FakeTrack[])),
     ...stream,
   }
