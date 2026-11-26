@@ -60,14 +60,24 @@ export function cameraSize(shape: CameraShape, height: number): { width: number;
   return { width: Math.round(height * CAMERA_ASPECT[shape]), height }
 }
 
-/**
- * Whether a page load should ask the background if its tab is being recorded. The recording state sits in
- * session storage, which content scripts can read, so an ordinary page load never wakes the worker.
- */
+/** Whether session storage, as read by a page load, shows something being recorded on some tab. */
 export function uiStateNeeded(stored: Record<string, unknown>): boolean {
   const present = (value: unknown) => typeof value === "object" && value !== null
   // A tab recording's camera grant comes before its recording state: during the countdown there is only that.
   return present(stored.recording) || present(stored.camera)
+}
+
+/**
+ * Whether a page load should ask the background if its tab is being recorded. Chrome lets content scripts read session
+ * storage, so an ordinary page load never wakes the worker. Firefox's have none, so every page load asks.
+ */
+export async function askUiState(session: () => { get(keys: string[]): Promise<Record<string, unknown>> } | undefined): Promise<boolean> {
+  try {
+    const area = session()
+    return area ? uiStateNeeded(await area.get(["recording", "camera"])) : true
+  } catch {
+    return true
+  }
 }
 
 /** The camera bubble a ui-state answer brings back after a reload; null when there is none or it is malformed. */
