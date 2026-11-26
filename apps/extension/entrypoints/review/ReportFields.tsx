@@ -269,7 +269,14 @@ export function ReportFields(fields: ReportFieldsProps) {
           {props.cityNote && <p className="text-xs text-muted-foreground">{props.cityNote}</p>}
         </div>
       )}
-      {draft.captureType === "video" && draft.stoppedAtLimitMs !== undefined && (
+      {draft.captureType === "video" && draft.endReason === "interrupted" && (
+        <p role="status" className="rounded-xl bg-warning-subtle px-3.5 py-2.5 text-sm text-warning-subtle-foreground">
+          {`This recording was interrupted and ends at ${clockLabel(draft.durationMs ?? 0)}.`}
+          {draft.debuggerPayload?.incomplete.includes("interrupted") &&
+            " The console, network and actions of the last page are missing."}
+        </p>
+      )}
+      {draft.captureType === "video" && draft.endReason !== "interrupted" && draft.stoppedAtLimitMs !== undefined && (
         <p role="status" className="rounded-xl bg-warning-subtle px-3.5 py-2.5 text-sm text-warning-subtle-foreground">
           {`The recording stopped by itself at ${clockLabel(draft.stoppedAtLimitMs)}, the longest allowed.`}
         </p>

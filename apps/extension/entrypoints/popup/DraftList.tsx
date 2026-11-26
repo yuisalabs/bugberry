@@ -1,6 +1,6 @@
 import { Button } from "@bugberry/ui/button"
 import { RiArrowLeftSLine } from "@remixicon/react"
-import { canDelete, draftNote } from "../../lib/drafts/popup"
+import { canDelete, canOpen, draftNote } from "../../lib/drafts/popup"
 import type { RecordingStatus } from "../../lib/recording/recording-state"
 import type { ReportDraft } from "../../lib/shared/types"
 
@@ -32,7 +32,7 @@ export function DraftList(props: {
                 {note && <span className="ml-1 text-danger-subtle-foreground">{note}</span>}
               </span>
               <span className="flex shrink-0 gap-1">
-                {draft.status !== "recording" && (
+                {canOpen(draft, props.recording) && (
                   <Button intent="plain" size="xs" className="text-primary" onPress={() => props.onOpenDraft(draft.id)}>
                     Open
                   </Button>

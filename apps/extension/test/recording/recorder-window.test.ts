@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test"
 import type { OffscreenMessage } from "../../lib/shared/messages"
-import { createWindowRecorderHost, onRecorderClosed, RECORDER_CLOSED, type WindowRecorderDeps } from "../../lib/recording/recorder-window"
+import { createWindowRecorderHost, onRecorderClosed, type WindowRecorderDeps } from "../../lib/recording/recorder-window"
 
 function memoryWindowId(initial: number | null = null) {
   let value = initial
@@ -114,24 +114,16 @@ describe("createWindowRecorderHost", () => {
 })
 
 describe("onRecorderClosed", () => {
-  test("a closed recorder window mid-recording discards and flags the tab", async () => {
-    const discard = mock(async () => {})
-    const flag = mock(async () => {})
-    await onRecorderClosed({
-      status: async () => ({ recording: true, draftId: "d1", tabId: 7, startedAt: 1 }),
-      discard,
-      flag,
-    })
-    expect(discard).toHaveBeenCalledTimes(1)
-    expect(flag).toHaveBeenCalledWith(7, { ok: false, error: RECORDER_CLOSED })
-    expect(RECORDER_CLOSED).toBe("Recording lost: the BugBerry recorder window was closed.")
+  test("closing the recorder window while recording stops and recovers", async () => {
+    const stop = mock(async (_reason: "interrupted") => {})
+    await onRecorderClosed({ status: async () => ({ recording: true, draftId: "d1", tabId: 7, startedAt: 1 }), stop })
+    expect(stop).toHaveBeenCalledTimes(1)
+    expect(stop).toHaveBeenCalledWith("interrupted")
   })
 
-  test("nothing happens when no recording was running", async () => {
-    const discard = mock(async () => {})
-    const flag = mock(async () => {})
-    await onRecorderClosed({ status: async () => ({ recording: false }), discard, flag })
-    expect(discard).not.toHaveBeenCalled()
-    expect(flag).not.toHaveBeenCalled()
+  test("closing it when nothing records does nothing", async () => {
+    const stop = mock(async (_reason: "interrupted") => {})
+    await onRecorderClosed({ status: async () => ({ recording: false }), stop })
+    expect(stop).not.toHaveBeenCalled()
   })
 })

@@ -18,6 +18,7 @@ import {
   startVideoRecording,
   stopVideoRecording,
 } from "./recording-flow"
+import { isInterrupted, NO_ROOM_ERROR } from "./interrupted"
 import { type BarStatus, hasLogs, type PopupRecordingStatus, pausesUntil, type RecordingState, type RecordingStatus } from "./recording-state"
 
 const ERRORS_READ_MS = 2000
@@ -37,6 +38,19 @@ export interface RecordingController {
   discard(): Promise<CaptureResult>
   barStatus(): Promise<BarStatus>
   popupStatus(): Promise<PopupRecordingStatus>
+  /**
+   * Finishes the drafts of recordings that were cut off (browser restarted, extension reloaded); answers the ids recovered.
+   * `retryNoRoom: false` skips the drafts that found no room before, which wait to be listed or opened.
+   */
+  recoverInterrupted(opts: { retryNoRoom: boolean }): Promise<{ recovered: string[] }>
+}
+
+export interface RecoveryDeps {
+  chunkCount(draftId: string): Promise<number>
+  /** `recoverInterrupted` from ./recover, for one draft. */
+  recover(draftId: string): Promise<"recovered" | "no-room" | "nothing">
+  /** The agent recorder's build: an interrupted draft is deleted, as no reporter comes back to it. */
+  recorderBuild: boolean
 }
 
 const NO_COUNTS: LiveCounts = { errors: 0, failedRequests: 0, actions: 0 }
@@ -49,7 +63,7 @@ const QUIET: BarStatus = { recording: false, elapsedMs: 0, paused: false, errors
  * offscreen document while the previous video is still being saved. The bar's status only reads, so it
  * doesn't wait in the queue.
  */
-export function createRecordingController(deps: RecordingFlowDeps): RecordingController {
+export function createRecordingController(deps: RecordingFlowDeps & RecoveryDeps): RecordingController {
   let queue: Promise<unknown> = Promise.resolve()
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
     const next = queue.then(operation, operation)
@@ -88,6 +102,25 @@ export function createRecordingController(deps: RecordingFlowDeps): RecordingCon
     addNote: (text) => enqueue(() => addRecordingNote(text, deps)),
     restart: () => enqueue(() => restartRecording(deps)),
     discard: () => enqueue(() => discardRecording(deps)),
+    // In the queue, so a start under way has finished and written its state by the time the drafts are read: its draft is the live one.
+    recoverInterrupted: ({ retryNoRoom }) =>
+      enqueue(async () => {
+        const live = await recordingStatus(deps)
+        const recovered: string[] = []
+        for (const draft of await deps.store.list()) {
+          if (draft.captureType !== "video" || draft.status !== "recording") continue
+          if (!retryNoRoom && draft.error === NO_ROOM_ERROR) continue
+          try {
+            if (!isInterrupted(draft, await deps.chunkCount(draft.id), live)) continue
+            if (deps.recorderBuild) await deps.store.delete(draft.id)
+            else if ((await deps.recover(draft.id)) === "recovered") recovered.push(draft.id)
+          } catch (error) {
+            // Left as it is for the next try; the other drafts go on.
+            console.warn(`Couldn't recover draft ${draft.id}`, error)
+          }
+        }
+        return { recovered }
+      }),
     barStatus: async () => {
       const state = await deps.state.get()
       if (!state) return QUIET

@@ -18,6 +18,7 @@ const INCOMPLETE_LABELS: Record<string, string> = {
   "not-web-page": "This wasn't a regular web page, so there is no console, network or action data.",
   navigated:
     "The tab navigated to another page during the recording, so console, network and action data from the earlier page is missing.",
+  interrupted: "The recording was interrupted, so console, network and action data from its last page is missing.",
 }
 
 function Facts({ rows }: { rows: Array<[string, ReactNode]> }) {

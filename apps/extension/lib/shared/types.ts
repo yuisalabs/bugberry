@@ -4,7 +4,7 @@ import type { Shape } from "../annotate/annotations"
 import type { ScreenshotMode } from "../capture/capture-prefs"
 import type { PageCaptureRecord } from "../recording/page-merge"
 import type { RecordingEndReason } from "../recording/recorder"
-import type { TrimRange } from "../review/review-data"
+import type { PauseSpan, TrimRange } from "../review/review-data"
 
 export interface ReportForm {
   /** The workspace the report goes to. Forms saved before workspaces have none. */
@@ -111,6 +111,12 @@ export interface VideoDraft extends DraftBase {
    * IndexedDB, rather than in session storage, which content scripts can read.
    */
   liveNotes?: Array<{ n: number; atMs: number; text: string }>
+  /** While recording: the pauses so far, also kept here because session storage does not survive the browser. */
+  livePauses?: PauseSpan[]
+  /** While recording: when the running pause began; null or absent while recording runs. */
+  livePausedAt?: number | null
+  /** Set when Stop read the open pages into `pages` but couldn't join the video: their logs aren't missing. */
+  livePagesRead?: boolean
   /** The part the reporter keeps (video time); absent or null sends the whole video. */
   trim?: TrimRange | null
   /** The video re-encoded to `range`, so a retried send uploads the same bytes. */

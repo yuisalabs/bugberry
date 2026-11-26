@@ -10,6 +10,7 @@ import { captureRunning } from "../../lib/capture/open-tabs"
 import { hasReplay, hasTabRecorder, shortcutsPage } from "../../lib/platform/browser-support"
 import { type CapturePrefs, DEFAULT_CAPTURE_PREFS, recordOptionsFor } from "../../lib/capture/capture-prefs"
 import { createIndexedDbDraftStore } from "../../lib/drafts/draft-store"
+import { createIndexedDbChunkStore } from "../../lib/drafts/chunk-store"
 import { fullWarning, limitsFor, usageLine } from "../../lib/server/limits"
 import type {
   OpenDraftRequest,
@@ -18,6 +19,7 @@ import type {
   PopupRecordingAction,
   PopupRecordingRequest,
   RecordStartRequest,
+  RecoverRecordingsRequest,
   RecordStatusRequest,
   ReplayAction,
   ReplayRequest,
@@ -25,7 +27,7 @@ import type {
   ScreenshotRequest,
 } from "../../lib/shared/messages"
 import { type MicAccess, micAccess, micChoiceAfterCheck, micDevices } from "../../lib/devices/microphone"
-import { controlError, recordStartNote, replyResult, sendingDraftIds, uncapturableNote } from "../../lib/drafts/popup"
+import { controlError, draftLister, recordStartNote, replyResult, sendingDraftIds, uncapturableNote } from "../../lib/drafts/popup"
 import type { SentAway } from "../../lib/drafts/sent-away"
 import { deleteUnlessSending } from "../../lib/drafts/draft-lock"
 import { pickEditorWorkspace } from "../../lib/review/report-form"
@@ -37,6 +39,12 @@ import { useMicLevel } from "./use-mic-level"
 import { useConfirm } from "@bugberry/ui/confirm-dialog"
 
 const store = createIndexedDbDraftStore()
+const chunks = createIndexedDbChunkStore()
+const listDrafts = draftLister({
+  list: () => store.list(),
+  chunkCount: (draftId) => chunks.count(draftId),
+  recover: () => browser.runtime.sendMessage({ type: "bugberry:recover-recordings" } satisfies RecoverRecordingsRequest),
+})
 const MIC_BLOCKED = "Microphone is blocked. Allow it for BugBerry in Chrome's site settings."
 
 /** Wires the popup to Chrome: settings, session, drafts, the recording and the background's actions. */
@@ -151,23 +159,21 @@ export function App() {
 
   /** The unsent drafts, and the recording they are checked against; read again once a Discard removed one. */
   const readDrafts = () => {
-    store.list().then(
-      (listed) => {
-        setDrafts(listed)
-        setDraftsUnreadable(false)
-      },
-      () => setDraftsUnreadable(true),
-    )
+    const status: RecordStatusRequest = { type: "bugberry:record-status" }
+    const live: Promise<RecordingStatus> = browser.runtime
+      .sendMessage(status)
+      .then((value): RecordingStatus => (value as RecordingStatus | undefined) ?? { recording: false })
+      .catch((): RecordingStatus => ({ recording: false }))
+    void live.then(setRecording)
+    listDrafts(live, (listed) => {
+      setDrafts(listed)
+      setDraftsUnreadable(false)
+    }).catch(() => setDraftsUnreadable(true))
     void sentAwayStorage.list().then(setSentAway)
     void navigator.locks
       .query()
       .then((state) => setSending(sendingDraftIds(state.held ?? [])))
       .catch(() => setSending([]))
-    const status: RecordStatusRequest = { type: "bugberry:record-status" }
-    browser.runtime
-      .sendMessage(status)
-      .then((value) => setRecording((value as RecordingStatus | undefined) ?? { recording: false }))
-      .catch(() => setRecording({ recording: false }))
   }
 
   /** The running recording, asked again every second while the popup is open: its timer and counts move. */

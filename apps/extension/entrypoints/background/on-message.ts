@@ -34,6 +34,7 @@ import {
   isRecordingEndedNotice,
   isRecordStartRequest,
   isRecordStatusRequest,
+  isRecoverRecordingsRequest,
   isReviewAgainRequest,
   isReplayDegradedNotice,
   isReplayFrameRequest,
@@ -189,6 +190,10 @@ export function createMessageListener(deps: MessageListenerDeps): MessageListene
     }
     if (isPopupRecordingRequest(message)) {
       return fromPopup(sender, browser.runtime.id, extensionOrigin) ? reply(popupAction(message.action)) : undefined
+    }
+    // The popup's list and the review opening a draft both ask.
+    if (isRecoverRecordingsRequest(message)) {
+      return fromExtensionPage(sender, browser.runtime.id, extensionOrigin) ? reply(recordings.recoverInterrupted({ retryNoRoom: true })) : undefined
     }
     if (replay && isReplayRequest(message)) {
       if (!fromPopup(sender, browser.runtime.id, extensionOrigin)) return undefined

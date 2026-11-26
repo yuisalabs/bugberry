@@ -1,11 +1,11 @@
 import { browser } from "wxt/browser"
-import { createIndexedDbDraftStore } from "../../lib/drafts/draft-store"
+import { createIndexedDbChunkStore } from "../../lib/drafts/chunk-store"
 import { isOffscreenMessage, type RecordingEndedNotice } from "../../lib/shared/messages"
 import { createMediaDeps, createRecorderHandler } from "../../lib/recording/recorder-handler"
 
 /** Offscreen document: the only extension context that may call getUserMedia for a tab stream in Chrome's MV3. */
 const recorder = createRecorderHandler({
-  store: createIndexedDbDraftStore(),
+  chunks: createIndexedDbChunkStore(),
   ...createMediaDeps(),
   noticeEnded: (reason) => {
     const notice: RecordingEndedNotice = { type: "bugberry:recording-ended", reason }

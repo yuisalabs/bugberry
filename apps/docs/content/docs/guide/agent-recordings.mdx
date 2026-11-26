@@ -60,6 +60,9 @@ npx playwright@1.64.1 install chromium
 
 The report is in your name, as you connected the BugBerry MCP server.
 
+If the recording is interrupted, for instance because the browser crashed, the recorder tells the agent that it ended
+with an error and at what point in the video it ends; nothing after that point is in it.
+
 ### One Tab Only
 
 A recording follows one tab, the one it started on. If the agent opens another tab, or goes to one that was already

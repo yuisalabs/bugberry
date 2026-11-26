@@ -7,6 +7,8 @@ description: What BugBerry records, what it leaves out, and who can see a report
 
 So that a screenshot can carry what happened just before it, the extension listens on every web page you open: it keeps the last 5 minutes (at most 1,000 events) of the page's console, network requests, and your actions **in that page's memory**. Older events drop out, and everything is gone when the page closes. Nothing leaves the page until you capture or record, and nothing reaches the server until you click **Create report**.
 
+While you record, the extension saves the video in its storage on your computer, about a second behind, so that a crash doesn't lose the recording. Nothing from a pause is saved: not the video, and not the console, network, or actions. **Discard**, **Restart**, and deleting the draft remove what was saved. Nothing reaches the server until you click **Create report**.
+
 When you arm a tab for **Instant replay**, the extension also keeps, in that page's memory, the last 30, 60 or 120 seconds of the page itself: its DOM as it changes, its stylesheets and fonts, and a screenshot every 5 seconds. What you type into form fields is masked before it is kept. The buffer is gone when the page closes or reloads, and when you disarm the tab. Nothing leaves the page until you press **Capture**, and nothing reaches the server until you click **Create report**.
 
 A replay is played in the dashboard from that copy of the page, with its scripts left out. Images the page loaded from other sites are loaded from those sites again while someone watches, so those sites can see the viewer's IP address.

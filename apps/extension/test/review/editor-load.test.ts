@@ -4,6 +4,7 @@ import { type EditorDeps, loadDestination, loadEditor } from "../../lib/review/e
 import { blurRegion } from "../../lib/annotate/render"
 import { encodeReplayMedia } from "@bugberry/shared"
 import type { ReplayDraft, ReportDraft } from "../../lib/shared/types"
+import { NO_ROOM_ERROR } from "../../lib/recording/interrupted"
 
 const settings = { serverUrl: "https://bugberry.kantor.test" }
 const video: ReportDraft = {
@@ -40,6 +41,7 @@ function deps(overrides: Partial<EditorDeps> = {}) {
       return "blob:video"
     },
     createImageBitmap: async () => ({}) as ImageBitmap,
+    recoverRecordings: async () => ({ recovered: [] }),
     ...overrides,
   }
   return { urls, deps: value }
@@ -165,6 +167,50 @@ describe("loadEditor", () => {
     })
     expect(await loadEditor("v1", slow, () => cancelled)).toBeNull()
     expect(urls).toEqual([])
+  })
+})
+
+describe("loadEditor on a recording that was interrupted", () => {
+  const recording = { ...video, status: "recording", video: null } as ReportDraft
+
+  test("asks the background to recover it first, then opens what it made", async () => {
+    let current = recording
+    let asked = 0
+    const { deps: recovers } = deps({
+      getDraft: async () => current,
+      recoverRecordings: async () => {
+        asked++
+        current = { ...video, endReason: "interrupted" } as ReportDraft
+        return { recovered: ["v1"] }
+      },
+    })
+    expect(await loadEditor("v1", recovers, () => false)).toMatchObject({ kind: "loaded", videoUrl: "blob:video", draft: { status: "editing" } })
+    expect(asked).toBe(1)
+  })
+
+  test("with no room on disk to finish it, says so", async () => {
+    const { deps: full } = deps({ getDraft: async () => ({ ...recording, error: NO_ROOM_ERROR }) })
+    expect(await loadEditor("v1", full, () => false)).toEqual({ kind: "error", message: NO_ROOM_ERROR })
+  })
+
+  test("a recording still running, or a video never saved, reads as before", async () => {
+    const { deps: running } = deps({ getDraft: async () => recording, recoverRecordings: async () => Promise.reject(new Error("no receiver")) })
+    expect(await loadEditor("v1", running, () => false)).toEqual({
+      kind: "error",
+      message: "The recording is still running. Stop it from the BugBerry popup first.",
+    })
+    const { deps: lost } = deps({ getDraft: async () => ({ ...video, video: null }) as ReportDraft })
+    expect(await loadEditor("v1", lost, () => false)).toEqual({
+      kind: "error",
+      message: "This recording's video wasn't saved. Delete the draft from the BugBerry popup.",
+    })
+  })
+
+  test("a draft that is not recording asks nothing", async () => {
+    let asked = 0
+    const { deps: plain } = deps({ recoverRecordings: async () => ({ recovered: [asked++] }) })
+    expect(await loadEditor("v1", plain, () => false)).toMatchObject({ kind: "loaded" })
+    expect(asked).toBe(0)
   })
 })
 

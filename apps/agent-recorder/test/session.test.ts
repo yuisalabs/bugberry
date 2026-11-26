@@ -211,6 +211,15 @@ describe("recorder session", () => {
     }
   })
 
+  test("an interrupted recording is an error that says where it stops", async () => {
+    stored = meta({ endReason: "interrupted", durationMs: 75_000 })
+    const recorder = session()
+    await recorder.start("https://shop.test/checkout")
+    const result = await recorder.stop()
+    expect(result.endedBy).toBe("error")
+    expect(result.summary).toContain("The recording was interrupted at 1:15: nothing after that is in it.")
+  })
+
   test("a stop that fails to read can be tried again", async () => {
     readFailures = 1
     const recorder = session()

@@ -1,4 +1,4 @@
-import { DEBUGGER_PAYLOAD_VERSION, type DebuggerPayload, redactUrl } from "@bugberry/capture"
+import { type CustomFields, DEBUGGER_PAYLOAD_VERSION, type DebuggerPayload, type RecordingNote, redactUrl } from "@bugberry/capture"
 import { type ActiveTab, type CaptureResult, capturable, pagePayloadFor, sanitizePageCapture } from "../capture/capture-flow"
 import { deviceInfoFrom } from "@bugberry/capture"
 import type { DraftStore } from "../drafts/draft-store"
@@ -7,6 +7,7 @@ import { pickCustomFields } from "./custom-fields"
 import { capPages, mergePages, type PageCaptureRecord } from "./page-merge"
 import { applyPauses, keptEvents, type PauseSpan, pauseMarks, videoTime } from "../review/review-data"
 import { MAX_RECORDING_MS, type RecordingEndReason } from "./recorder"
+import { NO_ROOM_ERROR } from "./interrupted"
 import { logsFrom, pausesUntil, type RecordingState, type RecordingStateStore, type RecordingStatus } from "./recording-state"
 import type { VideoDraft } from "../shared/types"
 
@@ -41,6 +42,8 @@ export interface RecordingFlowDeps {
   focusTab?(tab: ActiveTab): Promise<void>
   /** The microphone was asked for but couldn't be opened: the recording runs without it, so "Mic on" would be wrong. */
   micUnavailable(): Promise<void>
+  /** Joins the chunks saved so far into the draft's video, for a recorder that died before it could; see `salvageVideo`. */
+  salvage(draftId: string): Promise<"saved" | "kept" | "none" | "no-room">
   state: RecordingStateStore
   store: DraftStore
   pageReadTimeoutMs?: number
@@ -227,8 +230,9 @@ export async function startVideoRecording(
       maxMs: options.maxMs,
     })
   } catch (error) {
-    // Without a recording state no Stop or Discard will come to turn the camera off.
+    // Without a recording state no Stop or Discard will come to turn off the camera or the recorder.
     await deps.hideCamera(tab.id).catch(() => {})
+    await abandon(draft.id, deps)
     throw error
   }
   await deps.setBadge(true)
@@ -240,14 +244,37 @@ export async function pauseRecording(deps: RecordingFlowDeps): Promise<void> {
   const state = await deps.state.get()
   if (!state || state.pausedAt !== null) return
   const reply = await ask(deps, { type: "bugberry:offscreen-pause" })
-  if (reply.ok) await deps.state.set({ ...state, pausedAt: deps.now() })
+  if (!reply.ok) return
+  const pausedAt = deps.now()
+  await deps.state.set({ ...state, pausedAt })
+  await writePauses(state.draftId, { livePauses: state.pauses, livePausedAt: pausedAt }, deps)
 }
 
 export async function resumeRecording(deps: RecordingFlowDeps): Promise<void> {
   const state = await deps.state.get()
   if (!state || state.pausedAt === null) return
   const reply = await ask(deps, { type: "bugberry:offscreen-resume" })
-  if (reply.ok) await deps.state.set({ ...state, pauses: pausesUntil(state, deps.now()), pausedAt: null })
+  if (!reply.ok) return
+  const pauses = pausesUntil(state, deps.now())
+  await deps.state.set({ ...state, pauses, pausedAt: null })
+  await writePauses(state.draftId, { livePauses: pauses, livePausedAt: null }, deps)
+}
+
+/**
+ * A draft deleted meanwhile is left deleted. A failed write doesn't undo the pause: while the recording runs,
+ * the session state is what counts.
+ */
+async function writePauses(
+  draftId: string,
+  pauses: Required<Pick<VideoDraft, "livePauses" | "livePausedAt">>,
+  deps: RecordingFlowDeps,
+): Promise<void> {
+  try {
+    const draft = await deps.store.get(draftId)
+    if (draft?.captureType === "video") await deps.store.put({ ...draft, ...pauses })
+  } catch (error) {
+    console.warn(`Couldn't write the pauses to draft ${draftId}`, error)
+  }
 }
 
 export async function setRecordingMic(on: boolean, deps: RecordingFlowDeps): Promise<void> {
@@ -278,7 +305,7 @@ export async function restartRecording(deps: RecordingFlowDeps): Promise<Capture
   await deps.showRecordingUi(state.tabId, false)
   await deps.showRecordingUi(state.tabId, true)
   const draft = await deps.store.get(state.draftId)
-  if (draft?.captureType === "video") await deps.store.put({ ...draft, pages: [], liveNotes: [] })
+  if (draft?.captureType === "video") await deps.store.put({ ...draft, pages: [], liveNotes: [], livePauses: [], livePausedAt: null, livePagesRead: false })
   await deps.state.set({ ...state, restarting: true })
   if (state.countdown && (await deps.countdown(state.tabId)) === "cancel") return discardRecording(deps)
   const begun = await ask(deps, { type: "bugberry:offscreen-begin" })
@@ -302,23 +329,40 @@ export async function discardRecording(deps: RecordingFlowDeps): Promise<Capture
   return { ok: false, code: "cancelled", error: "Discarded" }
 }
 
-/** The payload's notes and pauses, written once the recording ends. */
-async function extras(
-  state: RecordingState,
-  notes: NonNullable<VideoDraft["liveNotes"]>,
-  end: number,
-  deps: RecordingFlowDeps,
-): Promise<Pick<DebuggerPayload, "notes" | "pauses">> {
-  const author = notes.length > 0 ? await deps.author().catch(() => "") : ""
+/** The notes pinned while recording, signed with the reporter's name. */
+export async function signedNotes(notes: NonNullable<VideoDraft["liveNotes"]>, author: () => Promise<string>): Promise<RecordingNote[]> {
+  const name = notes.length > 0 ? await author().catch(() => "") : ""
+  return notes.map((note) => ({ ...note, author: name }))
+}
+
+/** The payload of a take: the pages' events in one timeline, in video time, without what came before the take or during a pause. */
+export function recordedPayload(input: {
+  startedAt: number
+  pauses: PauseSpan[]
+  stored: readonly PageCaptureRecord[]
+  current: readonly PageCaptureRecord[]
+  base: DebuggerPayload
+  extraIncomplete: string[]
+  notes: RecordingNote[]
+  customFields: CustomFields | null
+}): DebuggerPayload {
+  const merged = mergePages(input.stored, input.current)
+  const { customFields: _base, events: baseEvents, ...base } = input.base
+  const events = [...merged.events, ...baseEvents].sort((a, b) => a.t - b.t)
   return {
-    notes: notes.map((note) => ({ ...note, author })),
-    pauses: pauseMarks(state.startedAt, pausesUntil(state, end)),
+    ...base,
+    events: applyPauses(events, input.startedAt, input.pauses),
+    incomplete: [...new Set([...base.incomplete, ...merged.incomplete, ...input.extraIncomplete])],
+    notes: input.notes,
+    pauses: pauseMarks(input.startedAt, input.pauses),
+    ...(input.customFields ? { customFields: input.customFields } : {}),
   }
 }
 
 /**
  * `reason`: why the recording ended by itself; absent when the reporter stopped it. `review: false` leaves the
- * review closed, for the agent recorder, which reads the draft itself.
+ * review closed, for the agent recorder, which reads the draft itself. A recorder that died before saving the
+ * video has it joined from its saved chunks, and the draft ends "interrupted".
  */
 export async function stopVideoRecording(
   deps: RecordingFlowDeps,
@@ -329,7 +373,7 @@ export async function stopVideoRecording(
   const state = await deps.state.get()
   if (!state) return { ok: false, error: "No recording is running" }
   // The review says why a recording ended before the reporter stopped it.
-  const stoppedBy = {
+  let stoppedBy: { stoppedAtLimitMs?: number; endReason?: RecordingEndReason } = {
     ...(reason === "max-duration" ? { stoppedAtLimitMs: state.maxMs ?? MAX_RECORDING_MS } : {}),
     // The agent recorder tells the agent why: a size limit or a closed tab cut the recording short too.
     ...(reason ? { endReason: reason } : {}),
@@ -343,37 +387,39 @@ export async function stopVideoRecording(
 
   const reply = await ask(deps, { type: "bugberry:offscreen-stop" })
   await deps.closeOffscreen()
-  const draft = await deps.store.get(state.draftId)
+  let draft = await deps.store.get(state.draftId)
   if (!reply.ok || draft?.captureType !== "video" || !draft.video) {
+    let salvaged: Awaited<ReturnType<RecordingFlowDeps["salvage"]>>
+    try {
+      salvaged = await deps.salvage(state.draftId)
+    } catch (error) {
+      return keepInterrupted(state, end, messageOf(error), deps)
+    }
+    if (salvaged === "no-room") return keepInterrupted(state, end, NO_ROOM_ERROR, deps)
+    // Salvage writes the video itself; the copy read before it has none, and putting that back would delete it.
+    draft = await deps.store.get(state.draftId)
+    if (salvaged !== "none") stoppedBy = { endReason: "interrupted" }
+  }
+  if (draft?.captureType !== "video" || !draft.video) {
     const error = `Couldn't save the recording: ${reply.ok ? "video not found" : reply.error}`
     if (draft) await deps.store.put({ ...draft, status: "failed", error })
     return { ok: false, error }
   }
   const pauses = pausesUntil(state, end)
-  const added = await extras(state, draft.liveNotes ?? [], end, deps)
+  const notes = await signedNotes(draft.liveNotes ?? [], () => deps.author())
   // The recorded tab first (when it is a web page), then every other tab the reporter went to on screen.
   const logTabs = [...(state.logs ? [state.tabId] : []), ...state.tabs]
   const stored = draft.pages ?? []
-
-  if (logTabs.length === 0 && stored.length === 0) {
-    const { pages: _none, liveNotes: _notes, ...rest } = draft
-    await deps.store.put({
-      ...rest,
-      debuggerPayload: {
-        version: DEBUGGER_PAYLOAD_VERSION,
-        capturedAt: deps.now(),
-        recordingStartedAt: state.startedAt,
-        events: [],
-        incomplete: ["not-web-page"],
-        ...added,
-      },
-      recordingStartedAt: state.startedAt,
-      ...stoppedBy,
-      status: "editing",
-      error: null,
-    })
+  const take = { startedAt: state.startedAt, pauses, stored, notes }
+  const { pages: _flushed, liveNotes: _notes, livePauses: _pauses, livePausedAt: _pausedAt, livePagesRead: _read, ...rest } = draft
+  const save = async (debuggerPayload: DebuggerPayload): Promise<CaptureResult> => {
+    await deps.store.put({ ...rest, debuggerPayload, recordingStartedAt: state.startedAt, ...stoppedBy, status: "editing", error: null })
     await openReview(state.draftId, state.tabId)
     return { ok: true, draftId: state.draftId }
+  }
+
+  if (logTabs.length === 0 && stored.length === 0) {
+    return save(recordedPayload({ ...take, current: [], base: emptyPayload(state.startedAt, deps.now()), extraIncomplete: ["not-web-page"], customFields: null }))
   }
 
   // Pages left during the recording flushed their events on the way out; the pages open now are read here.
@@ -388,37 +434,45 @@ export async function stopVideoRecording(
     const page = await openPage(tabId, keep, deps)
     if (page) current.push(page)
   }
-  const merged = mergePages(stored, current)
-  // Every load of the recorded tab since the start should have left a flushed page behind; one that did not lost its events.
-  const flushedEarlier = stored.filter((page) => (page.tabId ?? state.tabId) === state.tabId && page.documentId !== documentId).length
-  const incomplete = [...new Set([...payload.incomplete, ...merged.incomplete])]
-  if (state.logs && state.loads > flushedEarlier) incomplete.push("navigated")
-  const events = documentId ? merged.events : [...merged.events, ...payload.events].sort((a, b) => a.t - b.t)
-  // The SDK's data describes the app on the recorded tab, so other tabs' pages take no part.
   const recordedPages = stored.filter((page) => (page.tabId ?? state.tabId) === state.tabId && page.documentId !== documentId)
-  const customFields = pickCustomFields(first === state.tabId && metadata ? { metadata } : null, recordedPages, deps.now())
-  const { customFields: _final, ...pagePayload } = payload
-  const { pages: _flushed, liveNotes: _notes, ...rest } = draft
-  await deps.store.put({
-    ...rest,
-    // Nothing from before this take or from a pause is sent; the rest lines up with the cut video.
-    debuggerPayload: {
-      ...pagePayload,
-      events: applyPauses(events, state.startedAt, pauses),
-      incomplete,
-      ...added,
-      ...(customFields ? { customFields } : {}),
-    },
-    recordingStartedAt: state.startedAt,
-    ...stoppedBy,
-    status: "editing",
-    error: null,
-  })
-  await openReview(state.draftId, state.tabId)
-  return { ok: true, draftId: state.draftId }
+  // The SDK's data describes the app on the recorded tab, so other tabs' pages take no part.
+  const customFields = pickCustomFields(first === state.tabId && metadata ? { metadata } : null, recordedPages, deps.now()) ?? null
+  return save(
+    recordedPayload({
+      ...take,
+      current,
+      // A page that answered is in `current` already, events and all.
+      base: documentId ? { ...payload, events: [] } : payload,
+      // Every load of the recorded tab since the start should have left a flushed page behind; one that did not lost its events.
+      extraIncomplete: state.logs && state.loads > recordedPages.length ? ["navigated"] : [],
+      customFields,
+    }),
+  )
 }
 
-function emptyPayload(recordingStartedAt: number, capturedAt: number): DebuggerPayload {
+/**
+ * The video couldn't be joined (no room, or a storage error), so the draft stays an interrupted recording for a
+ * later recovery, with the pages open now stored on it as that recovery won't be able to read them.
+ */
+async function keepInterrupted(state: RecordingState, end: number, error: string, deps: RecordingFlowDeps): Promise<CaptureResult> {
+  const keep = { since: state.startedAt, pauses: pausesUntil(state, end) }
+  const logTabs = [...(state.logs ? [state.tabId] : []), ...state.tabs]
+  const open = (await Promise.all(logTabs.map((tabId) => openPage(tabId, keep, deps)))).filter((page) => page !== null)
+  if (open.length === 0) return { ok: false, error }
+  // Out of room the read or the write may fail too; the draft is still recoverable from the pages it already has.
+  try {
+    const draft = await deps.store.get(state.draftId)
+    if (draft?.captureType === "video") {
+      const pages = (draft.pages ?? []).filter((stored) => !open.some((page) => page.documentId === stored.documentId))
+      await deps.store.put({ ...draft, pages: capPages([...pages, ...open.map((page) => ({ ...page, at: end }))]), livePagesRead: true })
+    }
+  } catch (failure) {
+    console.warn(`Couldn't store the open pages on draft ${state.draftId}`, failure)
+  }
+  return { ok: false, error }
+}
+
+export function emptyPayload(recordingStartedAt: number, capturedAt: number): DebuggerPayload {
   return { version: DEBUGGER_PAYLOAD_VERSION, capturedAt, recordingStartedAt, events: [], incomplete: [] }
 }
 
@@ -437,5 +491,6 @@ async function openPage(
   ])
   clearTimeout(timer)
   const page = sanitizePageCapture(raw)
-  return page?.status === "ok" && page.documentId ? { documentId: page.documentId, tabId, events: page.events, incomplete: page.incomplete } : null
+  if (page?.status !== "ok" || !page.documentId) return null
+  return { documentId: page.documentId, tabId, events: page.events, incomplete: page.incomplete, metadata: page.metadata, ...(page.url ? { url: page.url } : {}) }
 }

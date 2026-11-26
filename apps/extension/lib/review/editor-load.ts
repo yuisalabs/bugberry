@@ -1,6 +1,7 @@
 import { decodeReplayMedia, type ReplayEvent, type ReplayFrame, replayFrames } from "@bugberry/shared"
 import type { Project, Workspace } from "../server/api"
 import { isSignedOut } from "../drafts/popup"
+import { NO_ROOM_ERROR } from "../recording/interrupted"
 import { signInUrl } from "../server/session"
 import { pickEditorWorkspace } from "./report-form"
 import type { Settings } from "../server/settings"
@@ -17,6 +18,8 @@ export interface EditorDeps {
   listProjects(settings: Settings, workspaceId: string): Promise<Project[]>
   createObjectURL(blob: Blob): string
   createImageBitmap(blob: Blob): Promise<ImageBitmap>
+  /** Sends `bugberry:recover-recordings`: a draft left `recording` by a crash is finished before it opens. */
+  recoverRecordings(): Promise<unknown>
 }
 
 export type EditorState =
@@ -71,7 +74,11 @@ export async function loadProjects(
 export async function loadEditor(draftId: string, deps: EditorDeps, isCancelled: () => boolean): Promise<EditorState | null> {
   const settings = await deps.loadSettings()
   if (!settings) return { kind: "error", message: "Choose your BugBerry server in the extension settings first." }
-  const draft = await deps.getDraft(draftId)
+  let draft = await deps.getDraft(draftId)
+  if (draft?.status === "recording") {
+    await deps.recoverRecordings().catch(() => undefined)
+    draft = await deps.getDraft(draftId)
+  }
   if (isCancelled()) return null
   if (!draft) return { kind: "error", message: "Report draft not found." }
 
@@ -88,6 +95,7 @@ export async function loadEditor(draftId: string, deps: EditorDeps, isCancelled:
     if (isCancelled()) return null
   } else if (draft.captureType === "video") {
     if (!draft.video) {
+      if (draft.status === "recording" && draft.error === NO_ROOM_ERROR) return { kind: "error", message: NO_ROOM_ERROR }
       return {
         kind: "error",
         message:

@@ -1,6 +1,7 @@
 import { ApiError } from "../server/api"
 import { type CaptureResult, capturable, UNCAPTURABLE } from "../capture/capture-flow"
 import { type CapturePrefs, effectiveSource, type RecordSource, type ScreenshotMode } from "../capture/capture-prefs"
+import { isInterrupted, NO_ROOM_ERROR } from "../recording/interrupted"
 import type { RecordingStatus } from "../recording/recording-state"
 import type { ReportDraft } from "../shared/types"
 
@@ -13,9 +14,17 @@ export function draftNote(draft: ReportDraft, recording: RecordingStatus | undef
   if (draft.status === "failed") return "(failed)"
   if (draft.status === "queued") return draft.outbox?.lastError === "server" ? "(waiting for the server)" : "(waiting for connection)"
   if (draft.status === "uploading") return "(upload interrupted)"
-  if (draft.status !== "recording") return null
+  if (draft.status !== "recording") return draft.captureType === "video" && draft.endReason === "interrupted" ? "(recovered)" : null
   if (recording === undefined) return "(checking…)"
-  return recording.recording && recording.draftId === draft.id ? "(recording)" : "(recording interrupted)"
+  if (recording.recording && recording.draftId === draft.id) return "(recording)"
+  return draft.error === NO_ROOM_ERROR ? "(not enough disk space)" : "(recording interrupted)"
+}
+
+/** A recording draft opens only when it found no room to finish; the review then asks for recovery again. */
+export function canOpen(draft: ReportDraft, recording: RecordingStatus | undefined): boolean {
+  if (draft.status !== "recording") return true
+  if (recording === undefined || (recording.recording && recording.draftId === draft.id)) return false
+  return draft.error === NO_ROOM_ERROR
 }
 
 /**
@@ -27,6 +36,38 @@ export function canDelete(draft: ReportDraft, recording: RecordingStatus | undef
   if (draft.status !== "recording") return true
   if (recording === undefined) return false
   return !(recording.recording && recording.draftId === draft.id)
+}
+
+export interface DraftListDeps {
+  list(): Promise<ReportDraft[]>
+  chunkCount(draftId: string): Promise<number>
+  /** Sends `bugberry:recover-recordings`. */
+  recover(): Promise<unknown>
+}
+
+/**
+ * Shows the drafts. When one is an interrupted recording, asks the background to recover it and shows the list
+ * again after its answer; once per lister, so a draft left `recording` (no room on disk) isn't asked for again.
+ */
+export function draftLister(deps: DraftListDeps) {
+  let asked = false
+  return async (live: Promise<RecordingStatus>, show: (drafts: ReportDraft[]) => void): Promise<void> => {
+    const drafts = await deps.list()
+    show(drafts)
+    if (asked) return
+    const status = await live
+    const counts = await Promise.all(
+      drafts.map((draft) => (draft.status === "recording" ? deps.chunkCount(draft.id).catch(() => 0) : 0)),
+    )
+    if (asked || !drafts.some((draft, at) => isInterrupted(draft, counts[at] ?? 0, status))) return
+    asked = true
+    try {
+      await deps.recover()
+      show(await deps.list())
+    } catch {
+      // Either failing leaves the first list on screen.
+    }
+  }
 }
 
 const DRAFT_LOCK_PREFIX = "bugberry-draft-"

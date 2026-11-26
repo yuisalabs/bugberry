@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import {
   AUDIO_BITS_PER_SECOND,
+  type ChunkSink,
   MAX_RECORDING_MS,
   pickMimeType,
   type RecorderHandlers,
@@ -52,8 +53,21 @@ class FakeRecorder {
   }
 }
 
-function setup(overrides: Partial<RecordingDeps> = {}, maxBytes = 1_000_000_000, maxMs = MAX_RECORDING_MS) {
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+function setup(overrides: Partial<RecordingDeps> = {}, maxBytes = 1_000_000_000, maxMs = MAX_RECORDING_MS, sinkOverrides: Partial<ChunkSink> = {}) {
   const track = new FakeTrack()
+  const writes: Array<{ text: string; activeMs: number }> = []
+  const written: Blob[] = []
+  const sink: ChunkSink = {
+    write: async (blob, activeMs) => {
+      written.push(blob)
+      writes.push({ text: await blob.text(), activeMs })
+    },
+    collect: async () => written,
+    discard: async () => {},
+    ...sinkOverrides,
+  }
   const recorders: FakeRecorder[] = []
   const ended: RecordingEndReason[] = []
   const timers: Array<{ callback: () => void; ms: number; cancelled: boolean }> = []
@@ -76,8 +90,8 @@ function setup(overrides: Partial<RecordingDeps> = {}, maxBytes = 1_000_000_000,
     },
     ...overrides,
   }
-  const start = () => startRecording({ getTracks: () => [track] }, deps, (reason) => ended.push(reason), { maxBytes, maxMs })
-  return { track, recorders, ended, timers, deps, start, advance: (ms: number) => (clock += ms) }
+  const start = () => startRecording({ getTracks: () => [track] }, deps, (reason) => ended.push(reason), { maxBytes, maxMs, sink })
+  return { track, recorders, ended, timers, deps, start, writes, advance: (ms: number) => (clock += ms) }
 }
 
 describe("pickMimeType", () => {
@@ -98,7 +112,8 @@ describe("pickMimeType", () => {
 test("a stream with an audio track records with an audio codec", () => {
   const s = setup({ isTypeSupported: (type) => !type.includes("vp9") })
   const audio = Object.assign(new FakeTrack(), { kind: "audio" })
-  startRecording({ getTracks: () => [s.track, audio] }, s.deps, () => {}, { maxBytes: 1_000_000, maxMs: MAX_RECORDING_MS })
+  const sink: ChunkSink = { write: async () => {}, collect: async () => [], discard: async () => {} }
+  startRecording({ getTracks: () => [s.track, audio] }, s.deps, () => {}, { maxBytes: 1_000_000, maxMs: MAX_RECORDING_MS, sink })
   expect(s.recorders[0]?.options.mimeType).toBe("video/webm;codecs=vp8,opus")
 })
 
@@ -247,5 +262,215 @@ describe("pause, resume and cancel", () => {
     s.track.end()
     s.timers[0]?.callback()
     expect(s.ended).toEqual([])
+  })
+})
+
+describe("chunks go to the sink as they come", () => {
+  test("each chunk goes to the sink with the recording time so far", async () => {
+    const s = setup()
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    s.advance(1000)
+    recorder.handlers.onData(new Blob(["a"]))
+    recording.pause()
+    s.advance(2000)
+    recording.resume()
+    s.advance(1000)
+    recorder.handlers.onData(new Blob(["b"]))
+    s.advance(1000)
+    recorder.handlers.onData(new Blob(["c"]))
+    await recording.stop()
+    expect(s.writes).toEqual([
+      { text: "chunk-1", activeMs: 0 },
+      { text: "a", activeMs: 1000 },
+      { text: "b", activeMs: 2000 },
+      { text: "c", activeMs: 3000 },
+      { text: "chunk-2", activeMs: 3000 },
+    ])
+  })
+
+  test("chunks are written one after another, in order", async () => {
+    const first = Promise.withResolvers<void>()
+    const order: string[] = []
+    let running = 0
+    let most = 0
+    const s = setup({}, undefined, undefined, {
+      write: async (blob) => {
+        running += 1
+        most = Math.max(most, running)
+        const text = await blob.text()
+        if (text === "chunk-1") await first.promise
+        order.push(text)
+        running -= 1
+      },
+    })
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    recorder.handlers.onData(new Blob(["a"]))
+    recorder.handlers.onData(new Blob(["b"]))
+    await tick()
+    expect(order).toEqual([])
+    first.resolve()
+    await recording.stop()
+    expect(order).toEqual(["chunk-1", "a", "b", "chunk-2"])
+    expect(most).toBe(1)
+  })
+
+  test("stop waits for the last write, then joins what the sink holds", async () => {
+    const last = Promise.withResolvers<void>()
+    const log: string[] = []
+    const s = setup({}, undefined, undefined, {
+      write: async (blob) => {
+        const text = await blob.text()
+        if (text === "chunk-2") await last.promise
+        log.push(`wrote ${text}`)
+      },
+      collect: async () => {
+        log.push("collect")
+        return [new Blob(["from-sink"])]
+      },
+    })
+    const stopping = s.start().stop()
+    await tick()
+    expect(log).toEqual(["wrote chunk-1"])
+    last.resolve()
+    const { video } = await stopping
+    expect(log).toEqual(["wrote chunk-1", "wrote chunk-2", "collect"])
+    expect(await video.text()).toBe("from-sink+duration")
+  })
+
+  test("stop asked twice joins once", async () => {
+    let collected = 0
+    const s = setup({}, undefined, undefined, {
+      collect: async () => {
+        collected += 1
+        return []
+      },
+    })
+    const recording = s.start()
+    const first = recording.stop()
+    expect(recording.stop()).toBe(first)
+    await first
+    expect(collected).toBe(1)
+  })
+
+  test("cancel discards, and a chunk that arrives after it is not written", async () => {
+    const pending = Promise.withResolvers<void>()
+    const log: string[] = []
+    const s = setup({}, undefined, undefined, {
+      write: async (blob) => {
+        const text = await blob.text()
+        log.push(`write ${text}`)
+        await pending.promise
+        log.push(`wrote ${text}`)
+      },
+      discard: async () => void log.push("discard"),
+    })
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    await tick()
+    const cancelling = recording.cancel()
+    recorder.handlers.onData(new Blob(["late"]))
+    await tick()
+    expect(log).toEqual(["write chunk-1"])
+    pending.resolve()
+    await cancelling
+    // chunk-2, which the recorder hands over as it stops, belongs to the dropped take too.
+    expect(log).toEqual(["write chunk-1", "wrote chunk-1", "discard"])
+  })
+
+  test("a write that fails ends the recording as an error, once", async () => {
+    const written: Blob[] = []
+    const attempted: string[] = []
+    const s = setup({}, undefined, undefined, {
+      write: async (blob) => {
+        const text = await blob.text()
+        attempted.push(text)
+        if (text === "a") throw new Error("quota")
+        written.push(blob)
+      },
+      collect: async () => written,
+    })
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    recorder.handlers.onData(new Blob(["a"]))
+    recorder.handlers.onData(new Blob(["b"]))
+    await tick()
+    expect(s.ended).toEqual(["error"])
+    const { video } = await recording.stop()
+    expect(attempted).toEqual(["chunk-1", "a"])
+    expect(s.ended).toEqual(["error"])
+    expect(await video.text()).toBe("chunk-1+duration")
+  })
+
+  test("the size limit counts bytes handed over, not bytes stored", () => {
+    const s = setup({}, 3000, undefined, { write: () => new Promise(() => {}) })
+    s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    recorder.handlers.onData(new Blob(["x".repeat(1500)]))
+    recorder.handlers.onData(new Blob(["x".repeat(1500)]))
+    expect(s.ended).toEqual(["size-limit"])
+  })
+
+  test("nothing is written while paused", async () => {
+    const s = setup()
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    s.advance(1000)
+    await tick()
+    recording.pause()
+    recorder.handlers.onData(new Blob(["held"]))
+    s.advance(5000)
+    await tick()
+    expect(s.writes.map((write) => write.text)).toEqual(["chunk-1"])
+    recording.resume()
+    await recording.stop()
+  })
+
+  test("a chunk delivered while paused is written at resume, before later ones", async () => {
+    const s = setup()
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    s.advance(1000)
+    recording.pause()
+    recorder.handlers.onData(new Blob(["held"]))
+    s.advance(5000)
+    recording.resume()
+    await tick()
+    expect(s.writes).toEqual([
+      { text: "chunk-1", activeMs: 0 },
+      { text: "held", activeMs: 1000 },
+    ])
+    s.advance(1000)
+    recorder.handlers.onData(new Blob(["after"]))
+    await recording.stop()
+    expect(s.writes.map((write) => write.text)).toEqual(["chunk-1", "held", "after", "chunk-2"])
+  })
+
+  test("stopped while paused, the held chunk is written before the last one", async () => {
+    const s = setup()
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    s.advance(1000)
+    recording.pause()
+    recorder.handlers.onData(new Blob(["held"]))
+    const { video } = await recording.stop()
+    expect(s.writes).toEqual([
+      { text: "chunk-1", activeMs: 0 },
+      { text: "held", activeMs: 1000 },
+      { text: "chunk-2", activeMs: 1000 },
+    ])
+    expect(await video.text()).toBe("chunk-1heldchunk-2+duration")
+  })
+
+  test("cancelled while paused, the held chunk is dropped with the take", async () => {
+    const s = setup()
+    const recording = s.start()
+    const recorder = s.recorders[0] as FakeRecorder
+    await tick()
+    recording.pause()
+    recorder.handlers.onData(new Blob(["held"]))
+    await recording.cancel()
+    expect(s.writes.map((write) => write.text)).toEqual(["chunk-1"])
   })
 })
