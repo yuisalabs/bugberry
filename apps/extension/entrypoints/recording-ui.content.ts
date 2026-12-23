@@ -1,6 +1,6 @@
 import { browser } from "wxt/browser"
 import { isPageUiMessage, type UiStateRequest } from "../lib/shared/messages"
-import { type BarPosition, cameraFromUiState, cameraHeightFrom, createPageUi, uiStateNeeded } from "../lib/recording/page-ui"
+import { askUiState, type BarPosition, cameraFromUiState, cameraHeightFrom, createPageUi } from "../lib/recording/page-ui"
 
 const POSITION_KEY = "barPosition"
 const CAMERA_POSITION_KEY = "cameraPosition"
@@ -79,8 +79,7 @@ export default defineContentScript({
       return true // answered when the countdown ends
     })
 
-    const session = (await browser.storage.session.get(["recording", "camera"]).catch(() => ({}))) as Record<string, unknown>
-    if (!uiStateNeeded(session)) return
+    if (!(await askUiState(() => browser.storage.session))) return
     const ask: UiStateRequest = { type: "bugberry:ui-state" }
     const state = (await browser.runtime.sendMessage(ask).catch(() => null)) as { recording?: unknown; session?: unknown } | null
     if (state?.recording === true && typeof state.session === "string") ui.showRecording(state.session)

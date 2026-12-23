@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test"
-import { type BarPosition, cameraFromUiState, cameraHeightFrom, clampPosition, createPageUi, uiStateNeeded } from "../../lib/recording/page-ui"
+import { askUiState, type BarPosition, cameraFromUiState, cameraHeightFrom, clampPosition, createPageUi, uiStateNeeded } from "../../lib/recording/page-ui"
 
 const ORIGIN = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 
@@ -322,6 +322,42 @@ test("a page load only wakes the background while something is being recorded", 
   expect(uiStateNeeded({ recording: { draftId: "d1", tabId: 7, startedAt: 1 } })).toBe(true)
   // Between opening a tab recording and its take (the countdown), only the camera grant exists.
   expect(uiStateNeeded({ camera: { token: "t", tabId: 7 } })).toBe(true)
+})
+
+describe("askUiState", () => {
+  const readable = (stored: Record<string, unknown>) => () => ({ get: mock(async () => stored) })
+
+  test("where session storage can be read, an ordinary page load doesn't ask the background", async () => {
+    expect(await askUiState(readable({}))).toBe(false)
+    expect(await askUiState(readable({ recording: { draftId: "d1", tabId: 7, startedAt: 1 } }))).toBe(true)
+    expect(await askUiState(readable({ camera: { token: "t", tabId: 7 } }))).toBe(true)
+  })
+
+  test("it reads the recording and the camera grant", async () => {
+    const session = { get: mock(async () => ({})) }
+    await askUiState(() => session)
+    expect(session.get).toHaveBeenCalledWith(["recording", "camera"])
+  })
+
+  test("Firefox's content scripts have no session storage: every page load asks", async () => {
+    expect(await askUiState(() => undefined)).toBe(true)
+  })
+
+  test("session storage that throws or rejects means asking", async () => {
+    expect(
+      await askUiState(() => {
+        throw new TypeError("can't access property")
+      }),
+    ).toBe(true)
+    expect(
+      await askUiState(() => ({
+        get: () => {
+          throw new Error("Access to storage is not allowed from this context.")
+        },
+      })),
+    ).toBe(true)
+    expect(await askUiState(() => ({ get: async () => Promise.reject(new Error("denied")) }))).toBe(true)
+  })
 })
 
 test("a page can't cancel the countdown with a made-up Esc", async () => {

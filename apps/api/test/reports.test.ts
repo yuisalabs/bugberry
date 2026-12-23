@@ -126,10 +126,10 @@ describe("GET /api/reports", () => {
   })
 
   test("q treats a backslash as a plain character", async () => {
-    await make({ title: "C:\\temp\\log" })
-    await make({ title: "C:/temp/log" })
-    const { data } = await ctx.api.api.reports.get({ query: { q: "\\temp" }, headers: member.headers })
-    expect(data?.items.map((r) => r.title)).toEqual(["C:\\temp\\log"])
+    await make({ title: "temp\\log" })
+    await make({ title: "temp/log" })
+    const { data } = await ctx.api.api.reports.get({ query: { q: "p\\l" }, headers: member.headers })
+    expect(data?.items.map((r) => r.title)).toEqual(["temp\\log"])
   })
 
   test("q does not reach another workspace's reports or comments", async () => {

@@ -35,9 +35,9 @@ describe("Markdown: text written before Markdown", () => {
     expect(show("satu\r\ndua").querySelectorAll("p br")).toHaveLength(1)
   })
   test("identifiers, arithmetic and Windows paths are left alone", () => {
-    const box = show("snake_case_name dan 2 * 3 * 4 di C:\\Users\\erval")
+    const box = show("snake_case_name dan 2 * 3 * 4 di temp\\log")
     expect(box.querySelector("em, strong")).toBeNull()
-    expect(box.textContent).toBe("snake_case_name dan 2 * 3 * 4 di C:\\Users\\erval")
+    expect(box.textContent).toBe("snake_case_name dan 2 * 3 * 4 di temp\\log")
   })
   test("raw HTML is shown as the characters typed", () => {
     const box = show('<script>alert(1)</script> <img src=x onerror=alert(1)> <iframe src="https://x.test"></iframe> <b>tebal</b>')

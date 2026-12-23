@@ -1,7 +1,7 @@
 import type { ChunkStore } from "../drafts/chunk-store"
 import type { OffscreenMessage } from "../shared/messages"
 import { type ChunkSink, type Recording, type RecordingDeps, type RecordingEndReason, startRecording } from "./recorder"
-import { type OpenedStream, openRecordingStream, type StreamDeps } from "./recording-stream"
+import { mixSound, type OpenedStream, openRecordingStream, type StreamDeps } from "./recording-stream"
 import { withWebmDuration } from "@bugberry/capture"
 
 /**
@@ -164,13 +164,7 @@ export function createMediaDeps(): { recording: RecordingDeps; stream: StreamDep
       context.createMediaStreamSource(source).connect(context.destination)
       return () => void context.close().catch(() => {})
     },
-    mixAudio: (streams) => {
-      const context = new AudioContext()
-      const destination = context.createMediaStreamDestination()
-      for (const source of streams) context.createMediaStreamSource(source).connect(destination)
-      const [track] = destination.stream.getAudioTracks()
-      return { track: track as MediaStreamTrack, close: () => void context.close().catch(() => {}) }
-    },
+    mixAudio: (streams, mic) => mixSound(new AudioContext(), streams, mic),
     compose: (tracks) => new MediaStream(tracks),
   }
 

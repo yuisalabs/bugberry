@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { BUGBERRY_CLOUD_ORIGIN } from "@bugberry/shared"
 import { DEFAULT_PORT, parseOptions } from "../src/options"
 
-const windows = { platform: "win32" as const, home: "C:\\Users\\ana", localAppData: "C:\\Users\\ana\\AppData\\Local" }
+const windows = { platform: "win32" as const, home: "\\home", localAppData: "\\home\\AppData\\Local" }
 
 describe("parseOptions", () => {
   test("defaults: cloud server, DEFAULT_PORT, headed", () => {
@@ -37,11 +37,11 @@ describe("parseOptions", () => {
   })
 
   test("--profile moves the browser profile, for tests that must not touch the real one", () => {
-    expect(parseOptions(["--profile", "C:\\tmp\\p"], windows).profileDir).toBe("C:\\tmp\\p")
+    expect(parseOptions(["--profile", "\\tmp\\p"], windows).profileDir).toBe("\\tmp\\p")
   })
 
   test("profile folder per platform", () => {
-    expect(parseOptions([], windows).profileDir).toBe("C:\\Users\\ana\\AppData\\Local\\BugBerry\\recorder\\profile")
+    expect(parseOptions([], windows).profileDir).toBe("\\home\\AppData\\Local\\BugBerry\\recorder\\profile")
     expect(parseOptions([], { platform: "darwin", home: "/Users/ana" }).profileDir).toBe(
       "/Users/ana/Library/Application Support/BugBerry/recorder/profile",
     )
