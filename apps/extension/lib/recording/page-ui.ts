@@ -22,6 +22,8 @@ export interface PageUiDeps {
   shadowMode?: ShadowRootMode
   /** Whether a key event came from the reporter. A page can dispatch its own; tests' events are never trusted. */
   trusted?: (event: Event) => boolean
+  /** Firefox: a frame in an http page is no secure context, so the review there has no Web Locks, crypto.subtle or WebCodecs. */
+  reviewNeedsSecurePage?: boolean
   /** One countdown step, 1000 ms; shorter in tests. */
   tickMs?: number
 }
@@ -30,7 +32,8 @@ export interface PageUi {
   showRecording(session: string): void
   hideRecording(): void
   countdown(): Promise<"done" | "cancel">
-  showReview(draftId: string): void
+  /** False when this page can't hold the review; it then opens in a tab of its own. */
+  showReview(draftId: string): boolean
   hideReview(): void
   /** A prompt page (allow the microphone, switch servers) over the page; `token` names what it asks. */
   showPrompt(page: string, token: string): void
@@ -377,10 +380,12 @@ export function createPageUi(doc: Document, win: Window, deps: PageUiDeps): Page
 
     showReview(draftId) {
       ui.hideReview()
+      if (deps.reviewNeedsSecurePage && !win.isSecureContext) return false
       review = frame(doc, deps.extensionUrl(`review.html?draft=${encodeURIComponent(draftId)}&embedded=1`), "position:fixed;inset:0;width:100vw;height:100vh")
       // A cross-origin frame needs these allowed: the player's fullscreen and "Copy link".
       review.setAttribute("allow", "fullscreen; clipboard-write")
       ensureRoot().append(review)
+      return true
     },
 
     hideReview() {

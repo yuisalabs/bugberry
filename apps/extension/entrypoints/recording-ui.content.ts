@@ -44,6 +44,7 @@ export default defineContentScript({
         void browser.storage.local.set({ [CAMERA_HEIGHT_KEY]: next }).catch(() => {})
       },
       loadCameraHeight: () => cameraHeight,
+      reviewNeedsSecurePage: import.meta.env.FIREFOX,
     })
 
     browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -71,8 +72,7 @@ export default defineContentScript({
         return undefined
       }
       if (message.type === "bugberry:ui-review") {
-        ui.showReview(message.draftId)
-        sendResponse({ ok: true })
+        sendResponse({ ok: ui.showReview(message.draftId) })
         return undefined
       }
       void ui.countdown().then(sendResponse)
