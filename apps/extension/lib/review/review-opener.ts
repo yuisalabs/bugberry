@@ -2,7 +2,7 @@ const ANSWER_MS = 2000
 
 /**
  * Opens the review: over the page when its page layer answers, else in a tab of its own (the tab was
- * closed, or it is a page extensions can't script: a new tab, chrome://, the Web Store, a PDF).
+ * closed, it is an http page on Firefox, or a page extensions can't script: a new tab, chrome://, the Web Store, a PDF).
  */
 export function createReviewOpener(deps: {
   /** Rejects when no content script answers. */

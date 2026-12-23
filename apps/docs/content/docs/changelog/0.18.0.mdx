@@ -12,6 +12,8 @@ description: Not released yet.
   review with what was saved.
 - **When the disk is full, the draft waits.** If there isn't enough space to finish a recording, the draft stays in
   the popup, marked **(not enough disk space)**. Free some space, then open the draft again to finish it.
+- **On Firefox, reports from `http://` pages can be sent.** Sending one failed with "navigator.locks is undefined".
+  On those pages the review now opens in a tab of its own.
 - **For AI agents:** with `@bugberry/recorder`, an interrupted recording is reported to the agent as ended by an
   error, with the point in the video where it ends. A recording left over from an earlier session is deleted when the
   recorder starts.

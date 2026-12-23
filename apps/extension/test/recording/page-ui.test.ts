@@ -128,6 +128,21 @@ describe("the recording layer", () => {
     expect(root()).toBeNull()
   })
 
+  test("where the review needs a secure page, an http one turns it down and an https one shows it", () => {
+    for (const isSecureContext of [false, true]) {
+      const page = new Proxy(window, { get: (target, key) => (key === "isSecureContext" ? isSecureContext : Reflect.get(target, key, target)) })
+      const ui = createPageUi(document, page, {
+        extensionUrl: (path) => `${ORIGIN}/${path}`,
+        extensionOrigin: ORIGIN,
+        savePosition: () => {},
+        loadPosition: () => null,
+        reviewNeedsSecurePage: true,
+      })
+      expect(ui.showReview("d1")).toBe(isSecureContext)
+      expect(document.querySelectorAll("[data-bugberry-ui]")).toHaveLength(isSecureContext ? 1 : 0)
+    }
+  })
+
   test("a prompt opens over the page, may ask for the microphone, and closes when it asks", () => {
     const { ui, root } = setup()
     ui.showPrompt("microphone", "t1")
