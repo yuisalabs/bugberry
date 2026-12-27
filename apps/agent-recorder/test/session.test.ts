@@ -129,6 +129,20 @@ describe("recorder session", () => {
     expect(calls).toEqual(["launch", "start https://shop.test/checkout"])
   })
 
+  test("start records with the workspace's length and says where it stops", async () => {
+    const asked: Array<number | undefined> = []
+    const recorder = session({
+      caps: async (maxSeconds) => {
+        asked.push(maxSeconds)
+        return { maxMs: (maxSeconds ?? 120) * 1000, maxBytes: 1_000_000 }
+      },
+    })
+    expect((await recorder.start("https://shop.test/checkout", 1200)).text).toContain("stops by itself at 20:00")
+    await recorder.discard()
+    expect((await recorder.start("https://shop.test/checkout")).text).toContain("stops by itself at 2:00")
+    expect(asked).toEqual([1200, undefined])
+  })
+
   test("the page is reloaded once recording runs, so errors on load are caught", async () => {
     await session().start("https://shop.test/checkout")
     expect(context.pages()[0]?.reloads).toBe(1)

@@ -23,6 +23,13 @@ describe("recordingCaps", () => {
     expect((await recordingCaps("https://bugs.kantor.test", fetcher)).maxMs).toBe(MAX_RECORDING_MS)
   })
 
+  test("the workspace's length replaces the public one, never past MAX_RECORDING_MS", async () => {
+    const { fetcher } = answering({ maxUploadMb: 300, maxRecordingSeconds: 120 })
+    expect((await recordingCaps("https://bugs.kantor.test", fetcher, 1200)).maxMs).toBe(1_200_000)
+    expect((await recordingCaps("https://bugs.kantor.test", fetcher, 60)).maxMs).toBe(60_000)
+    expect((await recordingCaps("https://bugs.kantor.test", fetcher, 9999)).maxMs).toBe(MAX_RECORDING_MS)
+  })
+
   test("a server that doesn't answer is named in the error", async () => {
     const { fetcher } = answering({}, 502)
     await expect(recordingCaps("https://bugs.kantor.test", fetcher)).rejects.toThrow("https://bugs.kantor.test")

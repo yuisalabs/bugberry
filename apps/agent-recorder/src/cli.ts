@@ -36,7 +36,7 @@ const session = createRecorderSession<Page>({
     })
     return { session: launched, context: launched.context, isOpen: () => open, close: launched.close } satisfies Browser
   },
-  caps: () => recordingCaps(options.server),
+  caps: (maxSeconds) => recordingCaps(options.server, fetch, maxSeconds),
   start: (browser, page, caps) => startTabRecording(sessionOf(browser), page, caps),
   stop: (browser) => stopTabRecording(sessionOf(browser)),
   read: (browser, draftId, dir) => readDraft(sessionOf(browser), draftId, dir),

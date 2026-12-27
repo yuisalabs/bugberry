@@ -17,7 +17,7 @@ export interface SessionDeps<P extends PageLike> {
   cdpEndpoint: string
   tempDir: string
   launch(): Promise<RecorderBrowser<P>>
-  caps(): Promise<RecordingCaps>
+  caps(maxSeconds?: number): Promise<RecordingCaps>
   /** Resolves with the draft it records into and the extension's id for the recorded tab. */
   start(browser: RecorderBrowser<P>, page: P, caps: RecordingCaps): Promise<{ draftId: string; tabId: number }>
   stop(browser: RecorderBrowser<P>): Promise<{ draftId: string }>
@@ -68,7 +68,8 @@ export interface StoredRecording {
 }
 
 export interface RecorderSession {
-  start(url: string): Promise<StartResult>
+  /** `maxSeconds` is the length the report's workspace takes; left out, the server's public limit. */
+  start(url: string, maxSeconds?: number): Promise<StartResult>
   status(): Promise<{ recording: boolean; seconds: number; warning: string | null }>
   stop(): Promise<StopResult>
   /** Drops the running recording, or else the last stopped one not yet sent; says which, or null for neither. */
@@ -161,7 +162,7 @@ export function createRecorderSession<P extends PageLike>(deps: SessionDeps<P>):
   }
 
   return {
-    async start(url) {
+    async start(url, maxSeconds) {
       let parsed: URL | null = null
       try {
         parsed = new URL(url)
@@ -173,7 +174,7 @@ export function createRecorderSession<P extends PageLike>(deps: SessionDeps<P>):
       const current = await ensureBrowser()
       page = await recordedPageFor(current.context, page, parsed.href)
       watcher?.reset()
-      const caps = await deps.caps()
+      const caps = await deps.caps(maxSeconds)
       const { draftId, tabId } = await deps.start(current, page, caps)
       running = { draftId, tabId, startedAt: now(), maxMs: caps.maxMs, stopped: false }
       // Loaded again while recording, so errors and failed requests on load are in the report.
@@ -187,7 +188,7 @@ export function createRecorderSession<P extends PageLike>(deps: SessionDeps<P>):
           `Recording tab ${tabIndex} (${parsed.href}).`,
           `Drive it with the bugberry-browser tools (they attach to ${deps.cdpEndpoint}), in this tab only: open no new tabs, as other tabs are not recorded.`,
           others ? `Other tabs are open: select tab ${tabIndex} with browser_tabs before you start.` : "",
-          "When you have shown the bug, call stopRecording.",
+          `The recording stops by itself at ${clock(caps.maxMs)}. When you have shown the bug, call stopRecording.`,
         ]
           .filter(Boolean)
           .join(" "),

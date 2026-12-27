@@ -1,4 +1,4 @@
-import { type CaptureType, clockLabel, isRecordingType, RECORDING_TYPES, tooLong } from "@bugberry/shared"
+import { type CaptureType, clockLabel, isRecordingType, MAX_RECORDING_MS, RECORDING_TYPES, tooLong } from "@bugberry/shared"
 import type { AccountLimits, Config } from "../../config"
 import type { Db } from "../../db/client"
 import { AppError } from "../../lib/errors"
@@ -47,6 +47,12 @@ export async function workspaceLimits(db: Db, config: LimitsConfig, workspaceId:
     recordings: { used: await countReports(db, workspaceId, "video", config.uploadUrlTtlSeconds), max: limits.recordings },
     maxRecordingMs: limits.recordingMs,
   }
+}
+
+/** The longest recording the workspace takes, in seconds, for a recorder that can't ask for itself. */
+export async function maxRecordingSeconds(db: Db, limits: AccountLimits | null, workspaceId: string): Promise<number> {
+  const limited = limits !== null && (await isWorkspaceLimited(db, limits, workspaceId))
+  return (limited ? Math.min(limits.recordingMs, MAX_RECORDING_MS) : MAX_RECORDING_MS) / 1000
 }
 
 /** Whether ACCOUNT_LIMITS apply to this person, and so to the workspaces they own. */

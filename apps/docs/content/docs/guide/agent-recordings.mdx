@@ -45,7 +45,7 @@ npx playwright@1.64.1 install chromium
 
 ### Options
 
-- `--server`: your BugBerry address. Recordings only ever go there, and its recording limits apply. Without it, BugBerry cloud.
+- `--server`: your BugBerry address. Recordings only ever go there, and its [recording limits](#how-long-a-recording-can-be) apply. Without it, BugBerry cloud.
 - `--port`: where the browser listens for `bugberry-browser`, `9555` by default. Change it in both servers.
 - `--headless`: record without a window on your screen.
 
@@ -62,6 +62,15 @@ The report is in your name, as you connected the BugBerry MCP server.
 
 If the recording is interrupted, for instance because the browser crashed, the recorder tells the agent that it ended
 with an error and at what point in the video it ends; nothing after that point is in it.
+
+### How Long a Recording Can Be
+
+A recording stops by itself at the length the report's workspace takes, 20 minutes at most. The agent reads that length
+from BugBerry before it records. It follows the workspace's owner, so two of your workspaces can differ: name the
+workspace when you ask ("record it for the Acme workspace"), or the agent uses your current one.
+
+If a recording stops at 2 minutes on BugBerry cloud although your workspace takes more, the recorder is older than
+0.1.1: write `@bugberry/recorder@latest` in its setup, then restart your agent.
 
 ### One Tab Only
 
