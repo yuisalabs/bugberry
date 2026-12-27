@@ -1,6 +1,6 @@
 {
   "name": "@bugberry/recorder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lets a coding agent record a bug in a browser it drives, and file it in BugBerry.",
   "license": "AGPL-3.0-only",
   "type": "module",

@@ -96,6 +96,14 @@ describe("testPageInstructions", () => {
 
 const SERVER = "https://bugs.test"
 
+test("both runs record with the workspace's length and file in that workspace", () => {
+  for (const text of [testPageInstructions({ url: "https://shop.test/" }), verifyFixInstructions({ report: "BB-123", server: SERVER })]) {
+    expect(text).toContain("maxSeconds")
+    expect(text).toContain("maxRecordingSeconds")
+    expect(text).toMatch(/workspace = (its|that) workspace/)
+  }
+})
+
 describe("verifyFixInstructions", () => {
   test("verify-fix names the report", () => {
     expect(verifyFixInstructions({ report: "BB-123", server: SERVER })).toContain("Record proof that BB-123 is fixed.")

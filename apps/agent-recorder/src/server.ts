@@ -2,13 +2,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
 import packageJson from "../package.json"
-import { FIX_RULES, registerRecorderPrompts, TEST_RULES } from "./prompts"
+import { FIX_RULES, registerRecorderPrompts, TEST_RULES, WORKSPACE_RULE } from "./prompts"
 import type { RecorderSession, StoredRecording } from "./session"
 
 export type Submit = (recording: StoredRecording, uploadLink: string) => Promise<{ reportUrl: string }>
 
 const INSTRUCTIONS =
   "Records a bug in a browser you drive, and files it in BugBerry with video, console, network and your actions. " +
+  `${WORKSPACE_RULE} ` +
   "Call startRecording, then use the bugberry-browser tools in the recorded tab only, then stopRecording. Write a title " +
   "and description, call createUpload on the BugBerry server with the recording object, then submitRecording here with " +
   "the uploadLink it returns.\n\nWhen asked to test a page and file what you find (the test-page prompt, or just asked), " +
@@ -43,12 +44,23 @@ export function createRecorderServer(session: RecorderSession, submit: Submit, b
       description:
         "Opens the page in the recorder's browser and starts recording that tab. Then drive it with the bugberry-browser " +
         "tools, in that tab only, and call stopRecording when the bug has shown.",
-      inputSchema: { url: z.string().min(1).max(2048).describe("The page to open, http:// or https://.") },
+      inputSchema: {
+        url: z.string().min(1).max(2048).describe("The page to open, http:// or https://."),
+        maxSeconds: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "How long the recording may run: maxRecordingSeconds of the workspace the report goes to, from listWorkspaces " +
+              "on the BugBerry server. Left out, the server's limit for signed-out recordings applies, which can be much shorter.",
+          ),
+      },
       annotations: changes,
     },
-    ({ url }) =>
+    ({ url, maxSeconds }) =>
       run(async () => {
-        const started = await session.start(url)
+        const started = await session.start(url, maxSeconds)
         return text(started.text, { tabIndex: started.tabIndex, cdpEndpoint: started.cdpEndpoint })
       }),
   )

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test"
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js"
-import { comment, notification } from "../src/db/schema"
+import { eq } from "drizzle-orm"
+import { comment, notification, user, workspace } from "../src/db/schema"
 import { newId } from "../src/lib/ids"
 import { addMember, createProject, createReadyReport, createUserWithToken, createWorkspaceRow, setupTestApp } from "./helpers"
 import { callTool, directClient, mcpClient, testMcpContext } from "./mcp-helpers"
@@ -114,6 +115,42 @@ describe("workspaces, projects and members", () => {
     const { text } = await callTool(client, "listWorkspaces")
     expect(text).toContain(`${ctx.workspace.id} · ${ctx.workspace.slug} · Test · admin (current)`)
     expect(text).toContain(`${second.id} · ${second.slug} · Second · member`)
+  })
+
+  describe("listWorkspaces says how long a recording each workspace takes", () => {
+    const LIMITS = { screenshots: 5, recordings: 5, ownedWorkspaces: 1, recordingMs: 120_000 }
+    const secondsById = async () => {
+      const { structured, text } = await callTool(client, "listWorkspaces")
+      const { workspaces } = structured as { workspaces: Array<{ id: string; maxRecordingSeconds: number }> }
+      return { text, seconds: Object.fromEntries(workspaces.map((each) => [each.id, each.maxRecordingSeconds])) }
+    }
+
+    test("20 minutes on a server without limits", async () => {
+      expect((await secondsById()).seconds).toEqual({ [ctx.workspace.id]: 1200 })
+    })
+
+    test("each workspace follows its own owner", async () => {
+      ctx = await setupTestApp({ accountLimits: LIMITS })
+      ana = await createUserWithToken(ctx.db, { name: "Ana", email: "ana@kantor.test", role: "admin" })
+      budi = await createUserWithToken(ctx.db, { name: "Budi", email: "budi@kantor.test" })
+      client = await mcpClient(ctx.app, ana.headers)
+      const second = await createWorkspaceRow(ctx.db, "Second")
+      await addMember(ctx.db, second.id, ana.user.id)
+      await ctx.db.update(user).set({ unlimited: true }).where(eq(user.id, budi.user.id))
+      await ctx.db.update(workspace).set({ ownerId: budi.user.id }).where(eq(workspace.id, second.id))
+      await ctx.db.update(workspace).set({ ownerId: ana.user.id }).where(eq(workspace.id, ctx.workspace.id))
+
+      const { seconds, text } = await secondsById()
+      expect(seconds).toEqual({ [ctx.workspace.id]: 120, [second.id]: 1200 })
+      expect(text).toContain("Second · member · recordings up to 1200 s")
+    })
+
+    test("never past the 20 minutes a recorder can make", async () => {
+      ctx = await setupTestApp({ accountLimits: { ...LIMITS, recordingMs: 3_600_000 } })
+      ana = await createUserWithToken(ctx.db, { name: "Ana", email: "ana@kantor.test", role: "admin" })
+      client = await mcpClient(ctx.app, ana.headers)
+      expect((await secondsById()).seconds).toEqual({ [ctx.workspace.id]: 1200 })
+    })
   })
 
   test("listProjects shows ids, slugs and URL patterns", async () => {

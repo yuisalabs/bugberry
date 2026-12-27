@@ -23,4 +23,9 @@ description: Not released yet.
 - **For AI agents:** with `@bugberry/recorder`, an interrupted recording is reported to the agent as ended by an
   error, with the point in the video where it ends. A recording left over from an earlier session is deleted when the
   recorder starts.
-- **Self-hosting:** update the server and the dashboard for the new note in the report's Info tab; no migration.
+- **For AI agents: recordings as long as the workspace takes.** `@bugberry/recorder` always stopped at the server's
+  limit for signed-out recordings, 2 minutes on BugBerry cloud, even in an unlimited workspace. `listWorkspaces` now
+  gives each workspace's `maxRecordingSeconds`, and the agent passes it to `startRecording`, up to 20 minutes. Needs
+  `@bugberry/recorder` 0.1.1.
+- **Self-hosting:** update the server and the dashboard for the new note in the report's Info tab, and the server for
+  the agent recording length; no migration.

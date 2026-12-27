@@ -3,6 +3,13 @@ import { z } from "zod"
 
 const userMessage = (text: string) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text } }] })
 
+/** The recorder can't know the account, and the current workspace can change while it records, so the agent holds on to one. */
+export const WORKSPACE_RULE =
+  "Before recording, pick the workspace the report goes to: the one the developer named, or else the current one in " +
+  "listWorkspaces on the BugBerry server. Pass its maxRecordingSeconds to startRecording as maxSeconds (leave it out " +
+  "when listWorkspaces gives none), and pass workspace = that workspace to createUpload. If createUpload refuses the " +
+  "recording as too long, ask the developer before filing it in another workspace."
+
 /**
  * How a test run goes, whatever the page: the test-page prompt starts with it, and the server's instructions carry it
  * too, since an agent that is only asked to "test a page" never sees a prompt the developer didn't pick.
@@ -38,6 +45,7 @@ export const TEST_RULES = [
   "   - Only when every match is resolved or closed did the bug come back: it is filed, and its description starts " +
     "with \"This came back: it was BB-<n>\" (the newest match) and that report's link.",
   "5. Record and file each remaining finding, one bug at a time, highest priority first:",
+  `   - ${WORKSPACE_RULE}`,
   "   - The recorder's browser is separate from yours and may be signed out. If the page asks you to sign in, sign in " +
     "there during your first recording (it stays signed in for the next ones), then discardRecording and start that " +
     "bug again: this doesn't count as an attempt.",
@@ -91,7 +99,8 @@ export const FIX_RULES = [
   "3. Ask the developer once before recording if the steps include anything that can't be undone (pay, place an " +
     "order, delete, send a form that emails someone): name the step and the address, and record only after a yes. " +
     "On a no, record nothing and file nothing, and say why.",
-  "4. Record, with no exploring first and one attempt: startRecording there, redo the report's steps with the " +
+  "4. Record, with no exploring first and one attempt: startRecording there, with maxSeconds = maxRecordingSeconds of the " +
+    "report's workspace from listWorkspaces (leave it out when there is none), redo the report's steps with the " +
     "bugberry-browser tools, then stopRecording. If the recorder's browser asks you to sign in, sign in, " +
     "discardRecording and start again: that isn't the attempt.",
   "   - If the bug still shows (the step fails, or the report's errors or failed requests come back): " +

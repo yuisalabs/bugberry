@@ -7,6 +7,7 @@ import { NO_ASSIGNEE, NO_PROJECT } from "../../modules/reports/model"
 import { countReportsByStatus, type ListReportsInput, listReports, type ReportListItem } from "../../modules/reports/service"
 import { findProjectByRef, listProjectSummaries } from "../../modules/projects/repository"
 import { resolveWorkspace } from "../../modules/workspaces/access"
+import { maxRecordingSeconds } from "../../modules/workspaces/limits"
 import { listMemberContacts, listMemberNames, listWorkspaceRoles } from "../../modules/workspaces/repository"
 import { type McpContext, McpToolError, runTool } from "../context"
 import { reportUrl, textResult } from "../format"
@@ -150,7 +151,9 @@ export function registerBrowseTools(server: McpServer, ctx: McpContext): void {
     "listWorkspaces",
     {
       title: "List your workspaces",
-      description: "Your workspaces with id, slug, name and your role; the current one is used when a tool is not told which.",
+      description:
+        "Your workspaces with id, slug, name, your role and maxRecordingSeconds, the longest recording each takes; the " +
+        "current one is used when a tool is not told which.",
       inputSchema: {},
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -159,9 +162,23 @@ export function registerBrowseTools(server: McpServer, ctx: McpContext): void {
         const current = await resolveWorkspace(ctx.deps.db, ctx.caller.user).catch(() => null)
         const rows = await listWorkspaceRoles(ctx.deps.db, ctx.caller.user.id)
         if (rows.length === 0) return textResult("You are not in any workspace yet.")
+        const { db, config } = ctx.deps
+        const workspaces = await Promise.all(
+          rows.map(async (row) => ({
+            ...row,
+            current: row.id === current,
+            maxRecordingSeconds: await maxRecordingSeconds(db, config.accountLimits, row.id),
+          })),
+        )
         return textResult(
-          rows.map((row) => `${row.id} · ${row.slug ?? ""} · ${row.name} · ${row.role}${row.id === current ? " (current)" : ""}`).join("\n"),
-          { workspaces: rows.map((row) => ({ ...row, current: row.id === current })) },
+          workspaces
+            .map(
+              (each) =>
+                `${each.id} · ${each.slug ?? ""} · ${each.name} · ${each.role}${each.current ? " (current)" : ""} · ` +
+                `recordings up to ${each.maxRecordingSeconds} s`,
+            )
+            .join("\n"),
+          { workspaces },
         )
       }),
   )

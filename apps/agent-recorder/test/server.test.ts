@@ -68,6 +68,21 @@ describe("recorder MCP server", () => {
     expect(textOf(result)).toBe("A recording is already running.")
   })
 
+  test("startRecording passes the workspace's length on", async () => {
+    const started: unknown[][] = []
+    const session = fakeSession({
+      start: async (...args) => {
+        started.push(args)
+        return { text: "Recording.", tabIndex: 0, cdpEndpoint: "http://127.0.0.1:9555" }
+      },
+    })
+    const client = await connect(session)
+    await client.callTool({ name: "startRecording", arguments: { url: "https://shop.test", maxSeconds: 1200 } })
+    await client.callTool({ name: "startRecording", arguments: { url: "https://shop.test" } })
+    expect(started).toEqual([["https://shop.test", 1200], ["https://shop.test", undefined]])
+    expect(client.getInstructions()).toContain("maxRecordingSeconds")
+  })
+
   test("submitRecording sends the stored recording and forgets it", async () => {
     const session = fakeSession()
     const seen: string[] = []
